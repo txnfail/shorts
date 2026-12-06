@@ -4,6 +4,7 @@ import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, session, sh
 import { MAX_SEC, type Project, type ProjectInfo, type Status, type Video } from '../types';
 import { getSettings, makeStory, pickTakes, setCaptions, setClip, setSettings } from './ai';
 import { exportShort, measure, probe, toMp4, toWav, transcribe } from './media';
+import { afterTakeDeleted } from './text';
 
 let win: BrowserWindow;
 const status: Status = (text, pct) => win.webContents.send('status', text, pct);
@@ -71,6 +72,11 @@ async function recordingToTake(bytes: ArrayBuffer, name: string) {
   await toWav(webm, wav);
   const words = await transcribe(wav, status, (pct) => status('A transcrever a gravação', pct));
   return { file: wav, words, ...(await measure(wav)) };
+}
+
+// Recordings go to the Trash (recoverable); the webm next to the wav goes with it.
+async function trashTake(wav: string) {
+  for (const f of [wav, wav.replace(/\.wav$/, '.webm')]) if (fs.existsSync(f)) await shell.trashItem(f);
 }
 
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
@@ -157,7 +163,30 @@ const handlers: Record<string, (...a: any[]) => unknown> = {
   recordTake: async (line: number, bytes: ArrayBuffer) => {
     if (!project.story?.lines[line]) throw new Error('Linha inexistente');
     project.takes[line] ??= [];
-    project.takes[line].push(await recordingToTake(bytes, `line${line}_take${project.takes[line].length}`));
+    // timestamped name: indexes shift when takes or lines are deleted, and a reused name would overwrite a kept take
+    project.takes[line].push(await recordingToTake(bytes, `line${line}_${Date.now()}`));
+    if (!(project.chosen[line]?.take >= 0)) project.chosen[line] = { take: project.takes[line].length - 1, reason: '' }; // first take counts until another is picked
+    saveProject(project);
+    return project;
+  },
+
+  deleteTake: async (line: number, take: number) => {
+    const t = project.takes[line]?.[take];
+    if (!t) throw new Error('Take inexistente');
+    await trashTake(t.file);
+    project.takes[line].splice(take, 1);
+    if (project.chosen[line]) project.chosen[line] = afterTakeDeleted(project.chosen[line], take);
+    saveProject(project);
+    return project;
+  },
+
+  // Drops a narration line from the short, with its recordings.
+  removeLine: async (line: number) => {
+    if (!project.story?.lines[line]) throw new Error('Linha inexistente');
+    for (const t of project.takes[line] ?? []) await trashTake(t.file);
+    project.story.lines.splice(line, 1);
+    project.takes.splice(line, 1);
+    project.chosen.splice(line, 1);
     saveProject(project);
     return project;
   },

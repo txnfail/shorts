@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildAss, cleanCaptions, transcriptLines, wordsFromWhisper } from '../src/main/text';
+import { afterTakeDeleted, buildAss, cleanCaptions, transcriptLines, wordsFromWhisper } from '../src/main/text';
 
 vi.mock('electron', () => ({ app: {}, safeStorage: {} }));
 const { validateStory } = await import('../src/main/ai');
@@ -83,5 +83,13 @@ describe('validateStory', () => {
   it('normalises hashtags', () => {
     const s = validateStory({ title: 't', hashtags: ['receita', '#arroz doce', '#', ''], segments: [], lines: [] }, { videos });
     expect(s.hashtags).toEqual(['#receita', '#arrozdoce']);
+  });
+});
+
+describe('afterTakeDeleted', () => {
+  it('unpicks the deleted take and shifts later ones', () => {
+    expect(afterTakeDeleted({ take: 1, reason: 'r' }, 1)).toEqual({ take: -1, reason: '' });
+    expect(afterTakeDeleted({ take: 2, reason: 'r' }, 0)).toEqual({ take: 1, reason: 'r' });
+    expect(afterTakeDeleted({ take: 0, reason: 'r' }, 1)).toEqual({ take: 0, reason: 'r' });
   });
 });

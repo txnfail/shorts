@@ -156,8 +156,8 @@ const screens: (() => string)[] = [
       </div>` : `
       <div class="drop" id="drop" tabindex="0">Larga os vídeos aqui<br><span class="muted">ou</span> <button class="btn ghost" id="pick">Escolher ficheiros</button></div>
       <div class="row" style="margin-top:12px">
-        <button class="btn ghost" id="recCamera">● Gravar com a câmara</button>
-        <button class="btn ghost" id="recScreen">● Gravar o ecrã + microfone</button>
+        <button class="btn ghost" id="recCamera"><span class="recdot" aria-hidden="true"></span>Gravar com a câmara</button>
+        <button class="btn ghost" id="recScreen"><span class="recdot" aria-hidden="true"></span>Gravar o ecrã + microfone</button>
       </div>`}
     <input type="file" id="file" accept="video/*" multiple hidden>
     ${p.videos.map((v, i) => `
@@ -171,7 +171,7 @@ const screens: (() => string)[] = [
   () => `
     <h2>2. Intenção</h2>
     <p class="help">Diz por palavras o que queres que o vídeo seja. Ex.: "Sou eu a explicar a receita de arroz doce da minha avó, quero que dê vontade de fazer."</p>
-    <div class="row"><button class="btn" id="recIntent">● Gravar intenção</button><span class="muted">ou escreve:</span></div>
+    <div class="row"><button class="btn ghost" id="recIntent"><span class="recdot" aria-hidden="true"></span>Gravar intenção</button><span class="muted">ou escreve:</span></div>
     <p><textarea id="intent" aria-label="Intenção">${esc(p.intent.text)}</textarea></p>
     <div class="row">
       <label>Duração <select id="target">${[15, 30, 45, 60, 90, 120, 180, 240, MAX_SEC].map((s) => `<option value="${s}" ${s === p.intent.targetSec ? 'selected' : ''}>${s < 60 ? s + ' s' : s / 60 + ' min'}</option>`).join('')}</select></label>
@@ -190,7 +190,9 @@ const screens: (() => string)[] = [
         <div class="card ${i === previewSeg ? 'chosen' : ''}" data-seg="${i}">
           <div class="row"><strong>#${i}</strong> Vídeo ${g.video} · ${sec(g.start)} → ${sec(g.end)}
             <span style="flex:1"></span>
-            <select data-crop="${i}" aria-label="Enquadramento">${(['left', 'center', 'right'] as const).map((c) => `<option value="${c}" ${c === g.crop ? 'selected' : ''}>${{ left: 'Esquerda', center: 'Centro', right: 'Direita' }[c]}</option>`).join('')}</select>
+            ${p.videos[g.video].width / p.videos[g.video].height > 9 / 16 + 0.01
+              ? `<select data-crop="${i}" aria-label="Enquadramento" title="Que parte da imagem horizontal fica no vídeo vertical">${(['left', 'center', 'right'] as const).map((c) => `<option value="${c}" ${c === g.crop ? 'selected' : ''}>${{ left: 'Esquerda', center: 'Centro', right: 'Direita' }[c]}</option>`).join('')}</select>`
+              : '<span class="muted" title="O vídeo já é vertical: entra inteiro">Vertical</span>'}
             <button class="btn ghost" data-play="${i}" aria-label="Ver o segmento ${i}">▶</button>
             <button class="btn ghost" data-up="${i}" aria-label="Subir">↑</button>
             <button class="btn ghost" data-del="${i}" aria-label="Apagar">✕</button></div>
@@ -204,22 +206,34 @@ const screens: (() => string)[] = [
   () => {
     const lines = p.story?.lines ?? [];
     if (!lines.length) return `<h2>4. Narração</h2><p class="help">Cria primeiro a história (fase 3).</p>`;
+    const picked = lines.filter((_, li) => p.chosen[li]?.take >= 0).length;
+    const unrecorded = lines.filter((_, li) => !p.takes[li]?.length).length;
     return `
     <h2>4. Narração</h2>
-    <p class="help">Grava cada linha as vezes que quiseres. No fim o Shorts escolhe o melhor take de cada uma.</p>
+    <p class="help">Grava cada frase as vezes que quiseres. O take marcado é o que entra no vídeo.</p>
+    <div class="card toolbar row">
+      <span><strong>${picked}/${lines.length}</strong> frases com take escolhido${unrecorded ? ` · <span class="warn">${unrecorded} por gravar</span>` : ''}</span>
+      <span style="flex:1"></span>
+      <span class="muted">Com vários takes numa frase, o Shorts ouve-os e escolhe o melhor.</span>
+      <button class="btn" id="pickTakes" ${p.takes.some((t, li) => t.length > 1 || (t.length && !(p.chosen[li]?.take >= 0))) ? '' : 'disabled'}>Escolher os melhores takes</button>
+    </div>
     ${lines.map((l, li) => `
       <div class="card">
-        <div class="row"><strong>${li}.</strong> ${esc(l.text)}<span style="flex:1"></span><button class="btn" data-rec="${li}">● Gravar take</button></div>
+        <div class="row"><strong>${li}.</strong> ${esc(l.text)}
+          ${p.chosen[li]?.take >= 0 ? `<span class="tag ok">✓ Take ${p.chosen[li].take}</span>` : p.takes[li]?.length ? '<span class="tag warn">Sem take escolhido</span>' : '<span class="tag warn">Por gravar</span>'}
+          <span style="flex:1"></span>
+          <button class="btn ghost" data-remove-line="${li}">Remover frase</button>
+          <button class="btn ghost" data-rec="${li}"><span class="recdot" aria-hidden="true"></span>Gravar take</button></div>
         ${busyLine === li ? '<div class="row"><progress id="lineBar" max="100" aria-label="A transcrever o take"></progress><span class="muted">A transcrever o take…</span></div>' : ''}
         ${(p.takes[li] ?? []).map((t, ti) => `
           <div class="row card ${p.chosen[li]?.take === ti ? 'chosen' : ''}">
             <label><input type="radio" name="c${li}" data-choose="${li}:${ti}" ${p.chosen[li]?.take === ti ? 'checked' : ''}> Take ${ti}</label>
             <audio controls src="${fileUrl(t.file)}"></audio>
-            <span class="muted">${sec(t.duration)} · ${t.lufs} LUFS · "${esc(t.words.map((w) => w.text).join(' '))}"</span>
+            <span class="muted" style="flex:1">${sec(t.duration)} · ${t.lufs} LUFS · "${esc(t.words.map((w) => w.text).join(' '))}"</span>
+            <button class="btn ghost" data-del-take="${li}:${ti}" aria-label="Apagar o take ${ti} da frase ${li}">✕</button>
           </div>`).join('')}
         ${p.chosen[li]?.reason ? `<div class="muted">Shorts: ${esc(p.chosen[li].reason)}</div>` : ''}
-      </div>`).join('')}
-    <button class="btn" id="pickTakes">Escolher os melhores takes</button>`;
+      </div>`).join('')}`;
   },
 
   () => {
@@ -338,6 +352,15 @@ function wire() {
     save().then(render);
   }));
   if ($('#pickTakes')) $('#pickTakes').onclick = () => act('pickTakes');
+  main.querySelectorAll<HTMLButtonElement>('[data-del-take]').forEach((b) => (b.onclick = async () => {
+    const [li, ti] = b.dataset.delTake!.split(':').map(Number);
+    if (await act('deleteTake', li, ti)) setStatus('Take apagado (está no Lixo, se precisares de o recuperar).');
+  }));
+  main.querySelectorAll<HTMLButtonElement>('[data-remove-line]').forEach((b) => (b.onclick = () => {
+    const li = Number(b.dataset.removeLine);
+    const n = p.takes[li]?.length ?? 0;
+    if (confirm(`Remover a frase "${p.story!.lines[li].text}" do vídeo?${n ? ` Os ${n} take(s) gravados vão para o Lixo.` : ''}`)) act('removeLine', li);
+  }));
 
   // Phase 5
   if ($('#export')) $('#export').onclick = async () => {

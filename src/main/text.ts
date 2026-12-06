@@ -94,3 +94,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   });
   return head + events.join('\n') + '\n';
 }
+
+// The chosen take of a line after take `deleted` is removed: unpicked if it was that one, shifted down if after it.
+export function afterTakeDeleted(c: { take: number; reason: string }, deleted: number) {
+  return c.take === deleted ? { take: -1, reason: '' } : c.take > deleted ? { ...c, take: c.take - 1 } : c;
+}
