@@ -13,7 +13,7 @@ const MODEL = 'claude-opus-5-5';
 const USD_PER_MTOK = { input: 4, output: 20 };
 
 // ---------- Settings: API key (encrypted) + monthly spend cap ----------
-type Stored = { capUsd: number; spent: { month: string; usd: number }; key?: string };
+type Stored = { capUsd: number; spent: { month: string; usd: number }; key?: string; intro?: string };
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 const month = () => new Date().toISOString().slice(0, 7);
 
@@ -30,7 +30,7 @@ const save = (s: Stored) => fs.writeFileSync(settingsFile(), JSON.stringify(s, n
 
 export function getSettings(): Settings {
   const s = load();
-  return { capUsd: s.capUsd, spent: s.spent, hasKey: !!s.key || !!process.env.ANTHROPIC_API_KEY };
+  return { capUsd: s.capUsd, spent: s.spent, hasKey: !!s.key || !!process.env.ANTHROPIC_API_KEY, intro: s.intro };
 }
 
 export function setSettings(capUsd: number, apiKey?: string) {
@@ -38,6 +38,13 @@ export function setSettings(capUsd: number, apiKey?: string) {
   if (!(capUsd >= 0)) throw new Error('Limite inválido');
   s.capUsd = capUsd;
   if (apiKey) s.key = safeStorage.encryptString(apiKey.trim()).toString('base64');
+  save(s);
+}
+
+// Video put before every exported short; undefined removes it.
+export function setIntro(file?: string) {
+  const s = load();
+  s.intro = file;
   save(s);
 }
 

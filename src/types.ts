@@ -43,4 +43,4 @@ export type Status = (text: string, pct?: number) => void;
 
 export type ProjectInfo = { dir: string; name: string; updated: number; videos: number; exported: boolean };
 
-export type Settings = { capUsd: number; spent: { month: string; usd: number }; hasKey: boolean };
+export type Settings = { capUsd: number; spent: { month: string; usd: number }; hasKey: boolean; intro?: string };

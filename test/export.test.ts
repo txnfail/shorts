@@ -45,6 +45,27 @@ it('exports a 1080x1920 short from mixed inputs with narration and captions', { 
   expect(fs.readFileSync(path.join(dir, 'captions.ass'), 'utf8')).toContain('Dialogue: 0,0:00:02.60');
 });
 
+it('puts the intro (landscape, no audio) before the short', { timeout: 120_000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shorts-'));
+  const ff = (...a: string[]) => execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...a]);
+  const src = path.join(dir, 'src.mp4'), intro = path.join(dir, 'intro.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=size=720x1280:rate=30:duration=4', '-f', 'lavfi', '-i', 'sine=f=440:duration=4', '-shortest', src);
+  ff('-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=25:duration=1.5', intro);
+  const p: Project = {
+    dir,
+    name: 'teste',
+    videos: [{ ...(await probe(src)), words: [{ t0: 1.2, t1: 1.8, text: 'olá' }] }],
+    intent: { text: '', targetSec: 15, tone: '' },
+    story: { title: 't', segments: [{ video: 0, start: 1, end: 3, why: '', crop: 'center' }], lines: [] },
+    takes: [],
+    chosen: [],
+  };
+  const info = await probe(await exportShort(p, () => {}, intro));
+  expect([info.width, info.height]).toEqual([1080, 1920]);
+  expect(info.hasAudio).toBe(true);
+  expect(info.duration).toBeCloseTo(3.5, 0);
+});
+
 it('converts a webm recording (as MediaRecorder makes) to mp4', { timeout: 60_000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shorts-'));
   const webm = path.join(dir, 'rec.webm'), mp4 = path.join(dir, 'rec.mp4');

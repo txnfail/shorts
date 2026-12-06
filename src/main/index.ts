@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, desktopCapturer, ipcMain, session, shell, systemPreferences } from 'electron';
 import { MAX_SEC, type Project, type ProjectInfo, type Status, type Video } from '../types';
-import { getSettings, makeStory, pickTakes, setSettings } from './ai';
+import { getSettings, makeStory, pickTakes, setIntro, setSettings } from './ai';
 import { exportShort, measure, probe, toMp4, toWav, transcribe } from './media';
 
 let win: BrowserWindow;
@@ -169,13 +169,18 @@ const handlers: Record<string, (...a: any[]) => unknown> = {
   },
 
   export: async () => {
-    const out = await exportShort(project, status);
+    const out = await exportShort(project, status, getSettings().intro);
     shell.showItemInFolder(out);
     return out;
   },
 
   getSettings,
   setSettings: (cap: number, key?: string) => (setSettings(cap, key), getSettings()),
+  setIntro: async (file?: string) => {
+    if (file) await probe(file); // throws a clear message if it is not a video
+    setIntro(file);
+    return getSettings();
+  },
 };
 
 app.whenReady().then(async () => {

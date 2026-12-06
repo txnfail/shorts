@@ -331,11 +331,22 @@ function showSettings(s: Settings) {
     <p class="row"><label>Limite mensal ($) <input id="cap" type="number" min="0" step="1" value="${s.capUsd}"></label></p>
     <p class="row"><label>Chave da API ${s.hasKey ? '(já configurada)' : ''} <input id="key" type="password" placeholder="sk-ant-..." size="40" autocomplete="off"></label></p>
     <button class="btn" id="saveSettings">Guardar</button>
+    <p class="row">Intro (entra antes de cada short): <strong>${s.intro ? esc(s.intro.split(/[\\/]/).pop()!) : 'nenhuma'}</strong>
+      <button class="btn" id="pickIntro">Escolher vídeo</button>
+      ${s.intro ? '<button class="btn" id="noIntro">Remover</button>' : ''}
+      <input type="file" id="introFile" accept="video/*" hidden></p>
     <p class="muted">Define também um limite de gastos no workspace da chave na Claude Console: é esse que a Anthropic impõe.</p>`;
   $('#saveSettings').onclick = async () => {
     const r = await act('setSettings', Number($<HTMLInputElement>('#cap').value), $<HTMLInputElement>('#key').value || undefined);
     if (r) setStatus('Definições guardadas.');
   };
+  const intro = (file?: string) => act('setIntro', file); // act re-renders, which reloads the settings
+  $('#pickIntro').onclick = () => $<HTMLInputElement>('#introFile').click();
+  $<HTMLInputElement>('#introFile').onchange = (e) => {
+    const f = (e.target as HTMLInputElement).files?.[0];
+    if (f) intro(api.pathOf(f));
+  };
+  $('#noIntro')?.addEventListener('click', () => intro());
 }
 
 document.querySelectorAll<HTMLButtonElement>('nav [data-tab]').forEach((b) => (b.onclick = () => ((tab = Number(b.dataset.tab)), render())));

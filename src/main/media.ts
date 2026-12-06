@@ -126,7 +126,7 @@ export async function frames(video: Video, dir: string, maxFrames: number): Prom
 // ---------- Export ----------
 const CROP_X = { left: 0, center: 0.5, right: 1 } as const;
 
-export async function exportShort(p: Project, status: Status): Promise<string> {
+export async function exportShort(p: Project, status: Status, intro?: string): Promise<string> {
   const story = p.story;
   if (!story?.segments.length) throw new Error('Ainda não há história para exportar.');
   const inputs: string[] = [];
@@ -181,10 +181,28 @@ export async function exportShort(p: Project, status: Status): Promise<string> {
   fs.writeFileSync(path.join(p.dir, 'captions.ass'), buildAss(captionWords));
   filters.push(`[vcat]ass=captions.ass[vout]`);
 
+  // 4) optional intro before the short (after captions, so caption times stay as they are)
+  let video = '[vout]';
+  if (intro) {
+    if (!fs.existsSync(intro)) throw new Error(`A intro (${path.basename(intro)}) já não existe. Escolhe outra nas Definições.`);
+    const iv = await probe(intro), len = iv.duration;
+    inputs.push('-i', intro);
+    const k = inputs.length / 2 - 1;
+    filters.push(
+      `[${k}:v]crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)',scale=1080:1920,fps=30,setsar=1,trim=0:${len},setpts=PTS-STARTPTS[iv]`,
+      iv.hasAudio
+        ? `[${k}:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${len},asetpts=PTS-STARTPTS[ia]`
+        : `anullsrc=r=48000:cl=stereo,atrim=0:${len}[ia]`,
+      `[iv][ia]${video}${audio}concat=n=2:v=1:a=1[vfin][afin]`,
+    );
+    [video, audio] = ['[vfin]', '[afin]'];
+    t += len;
+  }
+
   const out = path.join(p.dir, 'short.mp4');
   status('A exportar o vídeo', 0);
   await ffmpeg(
-    [...inputs, '-filter_complex', filters.join(';'), '-map', '[vout]', '-map', audio, '-t', String(t),
+    [...inputs, '-filter_complex', filters.join(';'), '-map', video, '-map', audio, '-t', String(t),
       '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out],
     p.dir,
     (sec) => status('A exportar o vídeo', Math.min(99, (sec / t) * 100)),
