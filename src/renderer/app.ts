@@ -1,4 +1,4 @@
-import { MAX_SEC, type Project, type ProjectInfo, type Settings } from '../types';
+import { CAPTION_FONTS, MAX_SEC, type CaptionStyle, type Project, type ProjectInfo, type Settings } from '../types';
 
 declare const api: {
   call<T = Project>(name: string, ...args: unknown[]): Promise<T>;
@@ -17,6 +17,8 @@ const sec = (s: number) => s.toFixed(1) + ' s';
 
 let p: Project;
 let tab = 0;
+let previewSeg = 0; // segment shown in the History preview
+let busyLine = -1; // narration line whose take is being transcribed
 
 function setStatus(s: string, error = false, pct?: number) {
   statusText.textContent = s;
@@ -24,7 +26,11 @@ function setStatus(s: string, error = false, pct?: number) {
   statusBar.hidden = pct === undefined;
   if (pct !== undefined) statusBar.value = pct;
 }
-api.onStatus((s, pct) => setStatus(s, false, pct));
+api.onStatus((s, pct) => {
+  setStatus(s, false, pct);
+  const bar = document.getElementById('lineBar') as HTMLProgressElement | null;
+  if (bar && pct !== undefined) bar.value = pct;
+});
 let warning = ''; // shown when the current call finishes, instead of clearing the footer
 api.onWarn((w) => (warning = w));
 
@@ -51,9 +57,11 @@ async function toggleRecord(btn: HTMLButtonElement, done: (bytes: ArrayBuffer) =
   if (rec) return rec.stop();
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true } });
   const chunks: Blob[] = [];
+  const stopMeter = meter(stream, btn);
   rec = new MediaRecorder(stream);
   rec.ondataavailable = (e) => chunks.push(e.data);
   rec.onstop = async () => {
+    stopMeter();
     stream.getTracks().forEach((t) => t.stop());
     rec = null;
     done(await new Blob(chunks).arrayBuffer());
@@ -61,6 +69,35 @@ async function toggleRecord(btn: HTMLButtonElement, done: (bytes: ArrayBuffer) =
   rec.start();
   btn.textContent = '■ Parar';
   btn.classList.add('rec');
+}
+
+// Animated spectrum next to the record button, so it is obvious the mic is live. Returns a stop function.
+function meter(stream: MediaStream, btn: HTMLElement) {
+  const ctx = new AudioContext();
+  const an = ctx.createAnalyser();
+  an.fftSize = 64;
+  ctx.createMediaStreamSource(stream).connect(an);
+  const bins = new Uint8Array(an.frequencyBinCount);
+  const cv = document.createElement('canvas');
+  cv.width = 160;
+  cv.height = 32;
+  cv.setAttribute('aria-label', 'Nível do microfone');
+  btn.after(cv);
+  const g = cv.getContext('2d')!;
+  let raf = 0;
+  const draw = () => {
+    an.getByteFrequencyData(bins);
+    g.clearRect(0, 0, cv.width, cv.height);
+    g.fillStyle = '#e5484d';
+    const w = cv.width / bins.length;
+    bins.forEach((v, i) => {
+      const h = Math.max(2, (v / 255) * cv.height);
+      g.fillRect(i * w, (cv.height - h) / 2, w - 1, h);
+    });
+    raf = requestAnimationFrame(draw);
+  };
+  draw();
+  return () => (cancelAnimationFrame(raf), cv.remove(), ctx.close());
 }
 
 // ---------- Video recording: camera, or screen + microphone ----------
@@ -127,8 +164,9 @@ const screens: (() => string)[] = [
       <div class="card row">
         <strong>Vídeo ${i}</strong> ${esc(v.file.split(/[\\/]/).pop()!)}
         <span class="muted">${sec(v.duration)} · ${v.width}×${v.height} · ${v.words.length ? v.words.length + ' palavras' : 'sem fala'}</span>
-        <span style="flex:1"></span><button class="btn ghost" data-remove="${i}">Remover</button>
-      </div>`).join('')}`,
+        <span style="flex:1"></span><button class="btn ghost" data-see-video="${i}">▶ Ver</button><button class="btn ghost" data-remove="${i}">Remover</button>
+      </div>
+      <div data-video-slot="${i}"></div>`).join('')}`,
 
   () => `
     <h2>2. Intenção</h2>
@@ -144,23 +182,23 @@ const screens: (() => string)[] = [
     const st = p.story;
     return `
     <h2>3. História</h2>
-    <p class="help">O Claude vê as transcrições e imagens de amostra dos vídeos e escolhe os momentos.</p>
+    <p class="help">O Shorts vê as transcrições e imagens de amostra dos vídeos e escolhe os momentos.</p>
     <div class="row"><button class="btn" id="makeStory">${st ? 'Refazer história' : 'Criar história'}</button>${st ? `<strong>${esc(st.title)}</strong> <span class="muted">${sec(st.segments.reduce((s, g) => s + g.end - g.start, 0))}</span>` : ''}</div>
-    ${st ? `<div class="grid"><div>
+    ${st ? `<div class="split"><div>
       ${st.segments.map((g, i) => `
         ${st.introAt === i ? '<div class="card muted">▶ Intro</div>' : ''}
-        <div class="card">
+        <div class="card ${i === previewSeg ? 'chosen' : ''}" data-seg="${i}">
           <div class="row"><strong>#${i}</strong> Vídeo ${g.video} · ${sec(g.start)} → ${sec(g.end)}
             <span style="flex:1"></span>
             <select data-crop="${i}" aria-label="Enquadramento">${(['left', 'center', 'right'] as const).map((c) => `<option value="${c}" ${c === g.crop ? 'selected' : ''}>${{ left: 'Esquerda', center: 'Centro', right: 'Direita' }[c]}</option>`).join('')}</select>
-            <button class="btn ghost" data-play="${i}">▶</button>
+            <button class="btn ghost" data-play="${i}" aria-label="Ver o segmento ${i}">▶</button>
             <button class="btn ghost" data-up="${i}" aria-label="Subir">↑</button>
             <button class="btn ghost" data-del="${i}" aria-label="Apagar">✕</button></div>
           <div class="muted">${esc(g.why)}</div>
           ${st.lines.map((l, li) => (l.segment === i ? `<input style="width:100%;margin-top:6px" data-line="${li}" value="${esc(l.text)}" aria-label="Narração ${li}">` : '')).join('')}
         </div>`).join('')}
       ${st.introAt === st.segments.length ? '<div class="card muted">▶ Intro</div>' : ''}
-      </div><video id="preview" controls></video></div>` : ''}`;
+      </div><div class="stage sticky"><video id="preview" class="vertical" controls></video><p class="muted" id="previewInfo"></p></div></div>` : ''}`;
   },
 
   () => {
@@ -168,26 +206,54 @@ const screens: (() => string)[] = [
     if (!lines.length) return `<h2>4. Narração</h2><p class="help">Cria primeiro a história (fase 3).</p>`;
     return `
     <h2>4. Narração</h2>
-    <p class="help">Grava cada linha as vezes que quiseres. No fim o Claude escolhe o melhor take de cada uma.</p>
+    <p class="help">Grava cada linha as vezes que quiseres. No fim o Shorts escolhe o melhor take de cada uma.</p>
     ${lines.map((l, li) => `
       <div class="card">
         <div class="row"><strong>${li}.</strong> ${esc(l.text)}<span style="flex:1"></span><button class="btn" data-rec="${li}">● Gravar take</button></div>
+        ${busyLine === li ? '<div class="row"><progress id="lineBar" max="100" aria-label="A transcrever o take"></progress><span class="muted">A transcrever o take…</span></div>' : ''}
         ${(p.takes[li] ?? []).map((t, ti) => `
           <div class="row card ${p.chosen[li]?.take === ti ? 'chosen' : ''}">
             <label><input type="radio" name="c${li}" data-choose="${li}:${ti}" ${p.chosen[li]?.take === ti ? 'checked' : ''}> Take ${ti}</label>
             <audio controls src="${fileUrl(t.file)}"></audio>
             <span class="muted">${sec(t.duration)} · ${t.lufs} LUFS · "${esc(t.words.map((w) => w.text).join(' '))}"</span>
           </div>`).join('')}
-        ${p.chosen[li]?.reason ? `<div class="muted">Claude: ${esc(p.chosen[li].reason)}</div>` : ''}
+        ${p.chosen[li]?.reason ? `<div class="muted">Shorts: ${esc(p.chosen[li].reason)}</div>` : ''}
       </div>`).join('')}
     <button class="btn" id="pickTakes">Escolher os melhores takes</button>`;
   },
 
-  () => `
+  () => {
+    const st = p.story;
+    const missing = st ? st.lines.filter((_, li) => !p.takes[li]?.length).length : 0;
+    const unpicked = st ? st.lines.filter((_, li) => p.takes[li]?.length && !(p.chosen[li]?.take >= 0)).length : 0;
+    return `
     <h2>5. Exportar</h2>
     <p class="help">Vídeo vertical 1080×1920 com a narração por cima, o som original a baixar quando falas, e legendas.</p>
-    <button class="btn" id="export">Exportar MP4</button>
-    <p class="muted">${p.story ? `${p.story.segments.length} segmentos · ${p.chosen.filter((c) => c.take >= 0).length}/${p.story.lines.length} linhas com take escolhido` : 'Sem história ainda.'}</p>`,
+    <div class="studio">
+      <section aria-label="Legendas"><div class="card" id="captions">A carregar…</div></section>
+      <section class="stage" id="stage" aria-label="Pré-visualização"><div id="capMock" class="vertical mock"></div></section>
+      <section aria-label="Exportar e publicar">
+        <div class="card">
+          ${st ? `
+          <p style="margin-top:0"><strong>${esc(st.title)}</strong><br>
+            <span class="muted">${sec(st.segments.reduce((t, g) => t + g.end - g.start, 0))} · ${st.segments.length} segmentos · ${st.lines.length - missing}/${st.lines.length} frases gravadas</span></p>
+          ${missing ? `<p class="warn">${missing === 1 ? '1 frase não tem' : `${missing} frases não têm`} take: fica${missing === 1 ? '' : 'm'} sem narração nem legenda. <button class="btn ghost" id="goNarr">Ir para a Narração</button></p>` : ''}
+          ${unpicked ? `<p class="muted">${unpicked} frase${unpicked === 1 ? '' : 's'} sem take escolhido: usa-se o último gravado.</p>` : ''}` : '<p class="warn" style="margin-top:0">Cria primeiro a história (fase 3).</p>'}
+          <button class="btn big" id="export">Exportar MP4</button>
+          <div id="saveSlot"></div>
+        </div>
+        ${st ? `
+        <div class="card">
+          <h3 style="margin-top:0">Para publicar</h3>
+          ${([['title', 'Título', st.title], ['description', 'Descrição', st.description ?? ''], ['hashtags', 'Hashtags', (st.hashtags ?? []).join(' ')]] as const).map(([k, label, v]) => `
+            <div class="field"><div class="row"><label for="meta-${k}">${label}</label><span style="flex:1"></span><button class="btn ghost small" data-copy="${k}">Copiar</button></div>
+            ${k === 'description'
+              ? `<textarea id="meta-${k}" data-meta="${k}" style="min-height:90px">${esc(v)}</textarea>`
+              : `<input id="meta-${k}" data-meta="${k}" style="width:100%" value="${esc(v)}">`}</div>`).join('')}
+        </div>` : ''}
+      </section>
+    </div>`;
+  },
 
   () => `
     <h2>Definições</h2>
@@ -231,6 +297,11 @@ function wire() {
   }
   if ($('#recCamera')) $('#recCamera').onclick = () => startVideo('camera');
   if ($('#recScreen')) $('#recScreen').onclick = () => startVideo('screen');
+  main.querySelectorAll<HTMLButtonElement>('[data-see-video]').forEach((b) => (b.onclick = () => {
+    const i = Number(b.dataset.seeVideo);
+    const slot = $(`[data-video-slot="${i}"]`);
+    slot.innerHTML = slot.innerHTML ? '' : `<video controls autoplay src="${fileUrl(p.videos[i].file)}" style="max-height:480px;max-width:100%;background:#000"></video>`;
+  }));
   main.querySelectorAll<HTMLButtonElement>('[data-remove]').forEach((b) => (b.onclick = () => act('removeVideo', Number(b.dataset.remove))));
 
   // Phase 2
@@ -252,10 +323,15 @@ function wire() {
     main.querySelectorAll<HTMLButtonElement>('[data-up]').forEach((b) => (b.onclick = () => edit(() => moveSegment(Number(b.dataset.up), -1))));
     main.querySelectorAll<HTMLButtonElement>('[data-del]').forEach((b) => (b.onclick = () => edit(() => moveSegment(Number(b.dataset.del), 0))));
     main.querySelectorAll<HTMLButtonElement>('[data-play]').forEach((b) => (b.onclick = () => play(Number(b.dataset.play))));
+    if ($('#preview') && st.segments.length) cue(Math.min(previewSeg, st.segments.length - 1));
   }
 
   // Phase 4
-  main.querySelectorAll<HTMLButtonElement>('[data-rec]').forEach((b) => (b.onclick = () => toggleRecord(b, (bytes) => act('recordTake', Number(b.dataset.rec), bytes))));
+  main.querySelectorAll<HTMLButtonElement>('[data-rec]').forEach((b) => (b.onclick = () => toggleRecord(b, async (bytes) => {
+    busyLine = Number(b.dataset.rec);
+    render();
+    try { await act('recordTake', busyLine, bytes); } finally { busyLine = -1; render(); }
+  })));
   main.querySelectorAll<HTMLInputElement>('[data-choose]').forEach((r) => (r.onchange = () => {
     const [li, ti] = r.dataset.choose!.split(':').map(Number);
     p.chosen[li] = { take: ti, reason: '' };
@@ -268,6 +344,29 @@ function wire() {
     const out = await act('export');
     if (out) setStatus('Exportado: ' + out);
   };
+  main.querySelectorAll<HTMLInputElement>('[data-meta]').forEach((i) => (i.onchange = () => {
+    const st = p.story!;
+    if (i.dataset.meta === 'hashtags') st.hashtags = i.value.split(/\s+/).filter(Boolean).map((h) => '#' + h.replace(/^#+/, ''));
+    else st[i.dataset.meta as 'title' | 'description'] = i.value;
+    save();
+  }));
+  main.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((b) => (b.onclick = async () => {
+    await navigator.clipboard.writeText($<HTMLInputElement>(`[data-meta="${b.dataset.copy}"]`).value);
+    setStatus('Copiado.');
+  }));
+
+  if ($('#goNarr')) $('#goNarr').onclick = () => ((tab = 3), render());
+  if ($('#stage')) Promise.all([api.call<Settings>('getSettings'), api.call<ProjectInfo[]>('listProjects')]).then(([s, list]) => {
+    if (!$('#stage')) return; // user left the screen meanwhile
+    if (list.find((x) => x.dir === p.dir)?.exported) {
+      // exported: the real short takes the stage, the caption mock shrinks into the options card
+      $('#stage').innerHTML = `<video class="vertical" controls src="${shortUrl(p.dir)}"></video>`;
+      $('#export').textContent = 'Exportar de novo';
+      $('#saveSlot').innerHTML = '<button class="btn ghost big" data-save>Guardar vídeo…</button>';
+      wireSave($('[data-save]', $('#saveSlot')), p.dir);
+    }
+    showCaptions(s.captions, !!list.find((x) => x.dir === p.dir)?.exported);
+  });
 
   // Settings
   if ($('#settings')) api.call<Settings>('getSettings').then(showSettings);
@@ -291,17 +390,102 @@ function showProjects(list: ProjectInfo[]) {
       <div><strong>${esc(x.name)}</strong>${open ? ' <span class="muted">(aberto)</span>' : ''}<br>
         <span class="muted">${new Date(x.updated).toLocaleString('pt-PT')} · ${x.videos} vídeo${x.videos === 1 ? '' : 's'}${x.exported ? ' · ✓ exportado' : ''}</span></div>
       <span style="flex:1"></span>
+      ${x.exported ? `<button class="btn ghost" data-see="${i}">▶ Ver vídeo</button>` : ''}
       ${open ? '' : `<button class="btn" data-open="${i}">Abrir</button>`}
       <button class="btn ghost" data-trash="${i}">Apagar</button>
-    </div>`;
+    </div>
+    <div data-short="${i}"></div>`;
   }).join('') || '<p class="muted">Ainda não há projetos.</p>';
   box.querySelectorAll<HTMLButtonElement>('[data-open]').forEach((b) => (b.onclick = async () => {
     if (await act('openProject', list[Number(b.dataset.open)].dir)) ((tab = 0), render());
+  }));
+  box.querySelectorAll<HTMLButtonElement>('[data-see]').forEach((b) => (b.onclick = () => {
+    const slot = $(`[data-short="${b.dataset.see}"]`, box);
+    if (slot.innerHTML) slot.innerHTML = '';
+    else showShort(slot, list[Number(b.dataset.see)].dir);
   }));
   box.querySelectorAll<HTMLButtonElement>('[data-trash]').forEach((b) => (b.onclick = () => {
     const x = list[Number(b.dataset.trash)];
     if (confirm(`Mover "${x.name}" para o Lixo? Podes recuperá-lo de lá.`)) act('deleteProject', x.dir);
   }));
+}
+
+// Caption look: form + a small live mock of the 1080x1920 frame (CSS approximation of the ASS style).
+function showCaptions(c: CaptionStyle, exported = false) {
+  const box = $('#captions');
+  if (!box) return;
+  const opt = (v: string, label: string, cur: unknown) => `<option value="${v}" ${String(cur) === v ? 'selected' : ''}>${label}</option>`;
+  box.innerHTML = `
+    <h3 style="margin-top:0">Legendas</h3>
+    <div class="row" style="align-items:flex-start;gap:24px">
+      <div class="form-grid">
+        <label for="cFont">Letra</label><select id="cFont">${CAPTION_FONTS.map((f) => opt(f, f, c.font)).join('')}</select>
+        <label for="cSize">Tamanho</label><select id="cSize">${[[56, 'Pequeno'], [76, 'Médio'], [96, 'Grande'], [120, 'Enorme']].map(([v, l]) => opt(String(v), String(l), c.size)).join('')}</select>
+        <label for="cColor">Cor do texto</label><input type="color" id="cColor" value="${c.color}">
+        <label for="cHi">Cor da palavra dita</label><input type="color" id="cHi" value="${c.highlight}">
+        <label for="cPos">Posição</label><select id="cPos">${opt('top', 'Em cima', c.position)}${opt('middle', 'Ao meio', c.position)}${opt('bottom', 'Em baixo', c.position)}</select>
+        <label for="cWords">Palavras de cada vez</label><select id="cWords">${[1, 2, 3, 4].map((n) => opt(String(n), String(n), c.words)).join('')}</select>
+        <label for="cBox">Fundo escuro</label><input type="checkbox" id="cBox" ${c.box ? 'checked' : ''}>
+        <label for="cUpper">Maiúsculas</label><input type="checkbox" id="cUpper" ${c.upper ? 'checked' : ''}>
+      </div>
+    </div>
+    ${exported ? '<p class="muted" style="margin:14px 0 6px">Como ficam (exporta de novo para aplicar):</p><div id="capMock" class="mock" style="width:150px"></div>' : ''}`;
+  if (exported) $('#stage #capMock')?.remove();
+  // a real frame of the first segment behind the mock, so colours are judged against the footage
+  const g = p.story?.segments[0];
+  const frame = g && `${p.dir.replace(/[\\/]$/, '')}/frames/${g.video}/f_0001.jpg`;
+  if (frame) $('#capMock').style.backgroundImage = `url("${fileUrl(frame)}"), linear-gradient(#5b7d6b, #2f4a3c)`;
+  if (g) $('#capMock').style.backgroundPosition = `${{ left: 0, center: 50, right: 100 }[g.crop]}% 50%`;
+  const read = (): CaptionStyle => ({
+    font: $<HTMLSelectElement>('#cFont').value as CaptionStyle['font'],
+    size: Number($<HTMLSelectElement>('#cSize').value),
+    color: $<HTMLInputElement>('#cColor').value,
+    highlight: $<HTMLInputElement>('#cHi').value,
+    position: $<HTMLSelectElement>('#cPos').value as CaptionStyle['position'],
+    words: Number($<HTMLSelectElement>('#cWords').value),
+    box: $<HTMLInputElement>('#cBox').checked,
+    upper: $<HTMLInputElement>('#cUpper').checked,
+  });
+  const mock = () => {
+    const s = read();
+    const m = $('#capMock');
+    const k = m.clientWidth / 1080;
+    m.style.justifyContent = { top: 'flex-start', middle: 'center', bottom: 'flex-end' }[s.position];
+    const pad = { top: 320, middle: 0, bottom: 560 }[s.position] * k;
+    const sample = ['Hoje', 'vamos', 'fazer', 'arroz'].slice(0, s.words);
+    const hi = Math.min(1, sample.length - 1);
+    const look = s.box
+      ? `background:#181818;padding:${2 * k * 7}px ${3 * k * 7}px`
+      : `text-shadow:${[[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, y]) => `${x * Math.max(1, 7 * k)}px ${y * Math.max(1, 7 * k)}px 0 #000`).join(',')}`;
+    m.innerHTML = `<div style="margin:${pad}px 0;text-align:center;font-family:'${s.font}';font-weight:${s.font === 'Arial Black' || s.font === 'Impact' ? 400 : 700};font-size:${s.size * k}px;line-height:1.15;color:${s.color};${look}">${sample
+      .map((w, i) => (i === hi ? `<span style="color:${s.highlight};font-size:${s.box ? 100 : 112}%">${s.upper ? w.toUpperCase() : w}</span>` : s.upper ? w.toUpperCase() : w))
+      .join(' ')}</div>`;
+  };
+  mock();
+  window.onresize = () => $('#capMock') && mock(); // the stage mock scales with the window
+  box.querySelectorAll<HTMLInputElement>('select, input').forEach((el) => {
+    el.oninput = mock; // live while dragging a colour
+    el.onchange = () => (mock(), api.call('setCaptions', read()).catch((e: Error) => setStatus(e.message, true)));
+  });
+}
+
+// Exported short: player + save button, so nobody has to dig through the projects folder.
+const shortUrl = (dir: string) => fileUrl(dir.replace(/[\\/]$/, '') + '/short.mp4') + '?' + Date.now(); // query defeats the cache after a re-export
+
+function wireSave(btn: HTMLElement, dir: string) {
+  btn.onclick = async () => {
+    const out = await api.call<string>('saveShort', dir).catch((e: Error) => (setStatus(e.message, true), ''));
+    if (out) setStatus('Guardado em ' + out);
+  };
+}
+
+function showShort(slot: HTMLElement, dir: string) {
+  slot.innerHTML = `
+    <div class="card row" style="align-items:flex-end">
+      <video class="vertical" controls src="${shortUrl(dir)}" style="height:480px"></video>
+      <button class="btn" data-save>Guardar vídeo…</button>
+    </div>`;
+  wireSave($('[data-save]', slot), dir);
 }
 
 // Reorders (dir -1) or deletes (dir 0) a segment and keeps line → segment links pointing at the same segment.
@@ -318,14 +502,21 @@ function moveSegment(i: number, dir: -1 | 0) {
   st.lines = st.lines.map((l, li) => ({ ...l, segment: keep[li] })).filter((l) => l.segment >= 0);
 }
 
-function play(i: number) {
+// Loads segment i into the 9:16 preview, cropped like the export (object-position = the crop's x).
+function cue(i: number) {
+  previewSeg = i;
   const g = p.story!.segments[i];
   const v = $<HTMLVideoElement>('#preview');
-  v.src = fileUrl(p.videos[g.video].file);
+  const src = fileUrl(p.videos[g.video].file);
+  if (v.getAttribute('src') !== src) v.src = src;
   v.currentTime = g.start;
+  v.style.objectPosition = `${{ left: 0, center: 50, right: 100 }[g.crop]}% 50%`;
   v.ontimeupdate = () => v.currentTime >= g.end && v.pause();
-  v.play();
+  $('#previewInfo').textContent = `#${i} · Vídeo ${g.video} · ${sec(g.start)} → ${sec(g.end)}`;
+  main.querySelectorAll('[data-seg]').forEach((c) => c.classList.toggle('chosen', Number((c as HTMLElement).dataset.seg) === i));
+  return v;
 }
+const play = (i: number) => cue(i).play();
 
 function showSettings(s: Settings) {
   const box = $('#settings');
@@ -335,11 +526,11 @@ function showSettings(s: Settings) {
     <p class="row"><label>Chave da API ${s.hasKey ? '(já configurada)' : ''} <input id="key" type="password" placeholder="sk-ant-..." size="40" autocomplete="off"></label></p>
     <button class="btn" id="saveSettings">Guardar</button>
     ${(['intro', 'outro'] as const).map((k) => `
-    <p class="row">${k === 'intro' ? 'Intro (o Claude escolhe onde entra, em regra depois do gancho)' : 'Vídeo final (fecha cada short)'}: <strong>${s[k] ? esc(s[k].split(/[\\/]/).pop()!) : 'nenhum'}</strong>
+    <p class="row">${k === 'intro' ? 'Intro (o Shorts escolhe onde entra, em regra depois do gancho)' : 'Vídeo final (fecha cada short)'}: <strong>${s[k] ? esc(s[k].split(/[\\/]/).pop()!) : 'nenhum'}</strong>
       <button class="btn" data-pick="${k}">Escolher vídeo</button>
       ${s[k] ? `<button class="btn" data-clear="${k}">Remover</button>` : ''}
       <input type="file" id="file-${k}" accept="video/*" hidden></p>`).join('')}
-    <p class="muted">Define também um limite de gastos no workspace da chave na Claude Console: é esse que a Anthropic impõe.</p>`;
+    <p class="muted">Define também um limite de gastos na consola onde criaste a chave da API: é esse o limite que conta de facto.</p>`;
   $('#saveSettings').onclick = async () => {
     const r = await act('setSettings', Number($<HTMLInputElement>('#cap').value), $<HTMLInputElement>('#key').value || undefined);
     if (r) setStatus('Definições guardadas.');

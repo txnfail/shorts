@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, desktopCapturer, ipcMain, session, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, session, shell, systemPreferences } from 'electron';
 import { MAX_SEC, type Project, type ProjectInfo, type Status, type Video } from '../types';
-import { getSettings, makeStory, pickTakes, setClip, setSettings } from './ai';
+import { getSettings, makeStory, pickTakes, setCaptions, setClip, setSettings } from './ai';
 import { exportShort, measure, probe, toMp4, toWav, transcribe } from './media';
 
 let win: BrowserWindow;
@@ -67,6 +67,7 @@ async function recordingToTake(bytes: ArrayBuffer, name: string) {
   const webm = path.join(project.dir, name + '.webm');
   const wav = path.join(project.dir, name + '.wav');
   fs.writeFileSync(webm, Buffer.from(bytes));
+  status('A preparar a gravação', 0);
   await toWav(webm, wav);
   const words = await transcribe(wav, status, (pct) => status('A transcrever a gravação', pct));
   return { file: wav, words, ...(await measure(wav)) };
@@ -144,7 +145,7 @@ const handlers: Record<string, (...a: any[]) => unknown> = {
 
   makeStory: async () => {
     if (!project.videos.length) throw new Error('Importa primeiro os vídeos.');
-    status('O Claude está a ver os vídeos e a montar a história...');
+    status('O Shorts está a ver os vídeos e a criar a história...');
     project.story = await makeStory(project);
     if (project.name === DEFAULT_NAME) project.name = project.story.title;
     project.takes = project.story.lines.map(() => []);
@@ -162,20 +163,33 @@ const handlers: Record<string, (...a: any[]) => unknown> = {
   },
 
   pickTakes: async () => {
-    status('O Claude está a ouvir (pelas transcrições) os takes...');
+    status('O Shorts está a ouvir os takes...');
     project.chosen = await pickTakes(project);
     saveProject(project);
     return project;
   },
 
   export: async () => {
-    const out = await exportShort(project, status, getSettings());
-    shell.showItemInFolder(out);
-    return out;
+    return exportShort(project, status, getSettings()); // the Export screen shows it, no need to open the folder
+  },
+
+  // Copies a project's exported short to where the user picks (default: Downloads).
+  saveShort: async (dir: string) => {
+    const src = path.join(ownProject(dir), 'short.mp4');
+    if (!fs.existsSync(src)) throw new Error('Este projeto ainda não tem vídeo exportado.');
+    const name = readProject(dir).name.replace(/[\\/:*?"<>|]/g, '').trim() || 'short';
+    const r = await dialog.showSaveDialog(win, {
+      defaultPath: path.join(app.getPath('downloads'), name + '.mp4'),
+      filters: [{ name: 'Vídeo MP4', extensions: ['mp4'] }],
+    });
+    if (r.canceled || !r.filePath) return '';
+    fs.copyFileSync(src, r.filePath);
+    return r.filePath;
   },
 
   getSettings,
   setSettings: (cap: number, key?: string) => (setSettings(cap, key), getSettings()),
+  setCaptions: (c: unknown) => (setCaptions(c && typeof c === 'object' ? c : {}), getSettings()),
   setClip: async (kind: 'intro' | 'outro', file?: string) => {
     if (kind !== 'intro' && kind !== 'outro') throw new Error('Tipo de vídeo inválido');
     if (file) await probe(file); // throws a clear message if it is not a video
@@ -187,6 +201,8 @@ const handlers: Record<string, (...a: any[]) => unknown> = {
 app.whenReady().then(async () => {
   if (process.platform === 'darwin') await systemPreferences.askForMediaAccess('microphone');
   project = lastProject();
+  // No default Electron menu. macOS keeps only the app and Edit menus: without Edit, Cmd+C/V/Z stop working in text fields.
+  Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }]) : null);
   // Screen recording: the OS picker (macOS 15+) lets the user choose a screen or window; otherwise the first screen.
   session.defaultSession.setDisplayMediaRequestHandler(
     (_req, cb) => desktopCapturer.getSources({ types: ['screen'] }).then((s) => cb({ video: s[0] })),

@@ -5,6 +5,7 @@ Desktop app (macOS + Windows) that turns raw phone videos into a vertical short 
 ## Language
 
 - UI text is in **European Portuguese (pt-PT)**, never Brazilian Portuguese.
+- The UI never names Claude or Anthropic: the AI is always "o Shorts" ("O Shorts está a criar a história...").
 - The user writes in Portuguese; reply in pt-PT.
 - Code, comments and commit messages are in English.
 
@@ -45,6 +46,7 @@ bin/                  whisper-cli(.exe) + DLLs, git-ignored, per machine
 - Every IPC handler returns `{ ok }` or `{ error }`; the renderer's `act()` locks buttons, shows errors in the footer and re-renders. Long work reports progress with `status(text, pct)`.
 - Model output and renderer input are trust boundaries: `validateStory` clamps times and re-indexes lines; `ownProject` only accepts folders directly inside the projects folder; `merge` only takes editable fields.
 - Claude: model `claude-opus-5-5`, adaptive thinking, effort `medium`, server-side refusal fallback (`fallbacks: 'default'`). Each call's cost is added to `settings.json` and calls are blocked above the user's monthly cap. The real limit is the spend limit on the key's workspace in the Claude Console.
+- Whisper runs with `-l pt`: `-l auto` misreads short Portuguese clips as Spanish.
 - Whisper flags matter: `-ml 1 -sow` (per-word timestamps), `--vad` + Silero model and `-sns` (without them Whisper invents text on non-speech audio), `-ng` on Intel Macs only (Metal is ~8× slower there). Models (`ggml-small.bin`, `ggml-silero-v6.2.0.bin`) download on first use into `userData/models`.
 - whisper-cli lookup: `WHISPER_BIN`, then `resources/bin` (packaged), then `bin/` (dev), then PATH.
 - This dev Mac is Intel (x86_64): Homebrew has no bottles for it, so whisper.cpp is built from source with cmake. The Command Line Tools lack C++ headers in the toolchain path: pass `-DCMAKE_CXX_FLAGS="-isystem $(xcrun --show-sdk-path)/usr/include/c++/v1"`.

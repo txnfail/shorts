@@ -93,8 +93,9 @@ export async function transcribe(wav: string, status: Status, onPct?: (pct: numb
   onPct?.(0);
   const base = wav.replace(/\.wav$/, '');
   // Metal on Intel Macs is ~8x slower than the CPU path; Apple Silicon keeps the GPU.
+  // shortcut: language fixed to Portuguese ('-l auto' misreads short Portuguese clips as Spanish); make it a setting if users speak other languages.
   const gpu = process.platform === 'darwin' && process.arch === 'x64' ? ['-ng'] : [];
-  const r = await run(whisperBin(), ['-m', model, '-f', wav, '-l', 'auto', '-ml', '1', '-sow', '-oj', '-of', base, '-np', '-pp', '-sns', '--vad', '-vm', vad, ...gpu], undefined, (c) => {
+  const r = await run(whisperBin(), ['-m', model, '-f', wav, '-l', 'pt', '-ml', '1', '-sow', '-oj', '-of', base, '-np', '-pp', '-sns', '--vad', '-vm', vad, ...gpu], undefined, (c) => {
     const m = [...c.matchAll(/progress =\s*(\d+)%/g)].pop();
     if (m) onPct?.(Number(m[1]));
   }).catch((e) => {
@@ -126,7 +127,7 @@ export async function frames(video: Video, dir: string, maxFrames: number): Prom
 // ---------- Export ----------
 const CROP_X = { left: 0, center: 0.5, right: 1 } as const;
 
-export async function exportShort(p: Project, status: Status, clips: Pick<Settings, 'intro' | 'outro'> = {}): Promise<string> {
+export async function exportShort(p: Project, status: Status, clips: Partial<Pick<Settings, 'intro' | 'outro' | 'captions'>> = {}): Promise<string> {
   const story = p.story;
   if (!story?.segments.length) throw new Error('Ainda não há história para exportar.');
   const inputs: string[] = [];
@@ -167,7 +168,8 @@ export async function exportShort(p: Project, status: Status, clips: Pick<Settin
   const captionWords: Word[] = [];
   const narr: string[] = [];
   story.lines.forEach((line, li) => {
-    const take = p.takes[li]?.[p.chosen[li]?.take ?? -1];
+    // No take picked yet (the user skipped "Escolher os melhores takes"): the latest recording is the best guess.
+    const take = p.takes[li]?.[p.chosen[li]?.take ?? -1] ?? p.takes[li]?.at(-1);
     if (!take || starts[line.segment] === undefined) return;
     const at = starts[line.segment];
     inputs.push('-i', take.file);
@@ -192,7 +194,7 @@ export async function exportShort(p: Project, status: Status, clips: Pick<Settin
   }
 
   // 3) burn captions (relative path avoids Windows drive-letter escaping in the filter)
-  fs.writeFileSync(path.join(p.dir, 'captions.ass'), buildAss(captionWords));
+  fs.writeFileSync(path.join(p.dir, 'captions.ass'), buildAss(captionWords, clips.captions));
   filters.push(`[vcat]ass=captions.ass[vout]`);
 
   const out = path.join(p.dir, 'short.mp4');

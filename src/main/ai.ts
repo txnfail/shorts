@@ -4,16 +4,16 @@ import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { z } from 'zod';
 import { app, safeStorage } from 'electron';
-import type { Project, Settings, Story } from '../types';
+import type { CaptionStyle, Project, Settings, Story } from '../types';
 import { frames, probe } from './media';
-import { transcriptLines } from './text';
+import { cleanCaptions, transcriptLines } from './text';
 
 const MODEL = 'claude-opus-5-5';
 // shortcut: the price is the main model's; a refusal fallback billed at another model's rate is counted at this one.
 const USD_PER_MTOK = { input: 4, output: 20 };
 
 // ---------- Settings: API key (encrypted) + monthly spend cap ----------
-type Stored = { capUsd: number; spent: { month: string; usd: number }; key?: string; intro?: string; outro?: string };
+type Stored = { capUsd: number; spent: { month: string; usd: number }; key?: string; intro?: string; outro?: string; captions?: CaptionStyle };
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 const month = () => new Date().toISOString().slice(0, 7);
 
@@ -30,7 +30,7 @@ const save = (s: Stored) => fs.writeFileSync(settingsFile(), JSON.stringify(s, n
 
 export function getSettings(): Settings {
   const s = load();
-  return { capUsd: s.capUsd, spent: s.spent, hasKey: !!s.key || !!process.env.ANTHROPIC_API_KEY, intro: s.intro, outro: s.outro };
+  return { capUsd: s.capUsd, spent: s.spent, hasKey: !!s.key || !!process.env.ANTHROPIC_API_KEY, intro: s.intro, outro: s.outro, captions: cleanCaptions(s.captions) };
 }
 
 export function setSettings(capUsd: number, apiKey?: string) {
@@ -45,6 +45,12 @@ export function setSettings(capUsd: number, apiKey?: string) {
 export function setClip(kind: 'intro' | 'outro', file?: string) {
   const s = load();
   s[kind] = file;
+  save(s);
+}
+
+export function setCaptions(c: Partial<CaptionStyle>) {
+  const s = load();
+  s.captions = cleanCaptions(c);
   save(s);
 }
 
@@ -75,14 +81,16 @@ async function ask<T extends z.ZodType>(schema: T, system: string, content: Anth
     messages: [{ role: 'user', content }],
   });
   charge(res.usage);
-  if (res.stop_reason === 'refusal') throw new Error('O Claude recusou este pedido. Tenta reformular a intenção.');
-  if (!res.parsed_output) throw new Error(`Resposta do Claude incompleta (${res.stop_reason}).`);
+  if (res.stop_reason === 'refusal') throw new Error('O Shorts não conseguiu tratar este pedido. Tenta reformular a intenção.');
+  if (!res.parsed_output) throw new Error(`Resposta incompleta do Shorts (${res.stop_reason}).`);
   return res.parsed_output as z.infer<T>;
 }
 
 // ---------- Phase 3: pick the moments and write the narration ----------
 const StorySchema = z.object({
   title: z.string(),
+  description: z.string(),
+  hashtags: z.array(z.string()),
   segments: z.array(z.object({
     video: z.number().int(),
     start: z.number(),
@@ -121,6 +129,7 @@ Monta a melhor história possível:
 - "crop": que parte da imagem mostrar ao cortar para 9:16 (left, center, right), conforme onde está a ação.
 - "lines": frases curtas de narração que o autor vai gravar, cada uma ligada ao índice do segmento onde começa. Não narres por cima de segmentos onde a fala original já conta a história. Escreve na língua do autor.
 - "why": uma frase a explicar a escolha do segmento.
+- Metadados para publicar (Reels, Shorts, TikTok), na língua do autor: "title" curto e apelativo (até 60 caracteres, sem hashtags); "description" com 1 a 3 frases que dão vontade de ver, sem hashtags; "hashtags" com 3 a 8 hashtags relevantes, sem o "#".
 ${introSec
     ? `- "introAt": o autor tem um vídeo de intro (${introSec.toFixed(1)} s, a marca do canal) que entra uma vez no short. Diz quantos segmentos passam antes dela (0 = logo no início). Em regra fica melhor mostrar primeiro o gancho e só depois a intro, num corte natural (fim de frase, mudança de cena). A intro não conta para a duração-alvo.`
     : '- "introAt": não há intro; devolve 0.'}`,
@@ -146,7 +155,8 @@ export function validateStory(s: Story, p: Pick<Project, 'videos'>): Story {
     .map((l) => ({ ...l, segment: newIndex[l.segment] }));
   // introAt counts segments before the intro: recount only the ones kept.
   const introAt = s.introAt === undefined ? undefined : newIndex.filter((k, i) => k !== undefined && i < s.introAt!).length;
-  return { title: s.title, segments, lines, introAt };
+  const hashtags = s.hashtags?.map((h) => '#' + h.replace(/[#\s]/g, '')).filter((h) => h.length > 1);
+  return { title: s.title, description: s.description, hashtags, segments, lines, introAt };
 }
 
 // ---------- Phase 4: pick the best take of each line ----------

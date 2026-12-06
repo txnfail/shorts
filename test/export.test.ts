@@ -34,10 +34,11 @@ it('exports a 1080x1920 short from mixed inputs with narration and captions', { 
       lines: [{ text: 'olá', segment: 1 }],
     },
     takes: [[{ file: narr, words: [{ t0: 0.1, t1: 0.8, text: 'olá' }], ...(await measure(narr)) }]],
-    chosen: [{ take: 0, reason: '' }],
+    chosen: [{ take: -1, reason: '' }], // none picked: export must fall back to the latest take
   };
 
   const out = await exportShort(p, () => {});
+  expect(fs.readFileSync(path.join(dir, 'captions.ass'), 'utf8')).toContain('olá'); // narration made it in
   const info = await probe(out);
   expect([info.width, info.height]).toEqual([1080, 1920]);
   expect(info.hasAudio).toBe(true);

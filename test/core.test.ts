@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildAss, transcriptLines, wordsFromWhisper } from '../src/main/text';
+import { buildAss, cleanCaptions, transcriptLines, wordsFromWhisper } from '../src/main/text';
 
 vi.mock('electron', () => ({ app: {}, safeStorage: {} }));
 const { validateStory } = await import('../src/main/ai');
@@ -32,10 +32,29 @@ describe('buildAss', () => {
   const events = ass.split('\n').filter((l) => l.startsWith('Dialogue'));
   it('makes one event per word, highlighting it within its group of 3', () => {
     expect(events).toHaveLength(4);
-    expect(events[1]).toBe('Dialogue: 0,0:00:00.40,0:00:00.90,Cap,,0,0,0,,OLÁ {\\c&H00FFFF&}ARROZ{\\c&HFFFFFF&} DOCE');
+    expect(events[1]).toBe('Dialogue: 0,0:00:00.40,0:00:00.90,Cap,,0,0,0,,olá {\\c&H0000E5FF&\\fscx112\\fscy112}arroz{\\r} doce');
   });
-  it('strips ASS override characters from speech', () => {
-    expect(events[3]).toContain('MEXERX');
+  it('lets the last word of a group linger, but not into the next group', () => {
+    expect(events[2]).toContain('0:00:00.90,0:00:01.90');
+  });
+  it('strips ASS override characters and trailing punctuation from speech', () => {
+    expect(events[3]).toContain('mexerx');
+    const [ev] = buildAss([{ t0: 0, t1: 1, text: 'fim.' }]).split('\n').filter((l) => l.startsWith('Dialogue'));
+    expect(ev).toMatch(/}fim\{/);
+  });
+  it('applies the chosen style', () => {
+    const ass = buildAss(words, { ...cleanCaptions(), font: 'Impact', color: '#ff0000', highlight: '#00ff00', position: 'top', upper: true, words: 1, box: true, size: 96 });
+    expect(ass).toContain('Style: Cap,Impact,96,&H000000FF,&H000000FF,&H00181818,&H80000000,0,0,0,0,100,100,1,0,3,14,0,8,90,90,320,1');
+    const ev = ass.split('\n').filter((l) => l.startsWith('Dialogue'));
+    expect(ev[0]).toContain('{\\c&H0000FF00&}OLÁ{\\r}'); // box mode: colour only
+    expect(ev[1]).not.toContain('OLÁ'); // one word at a time
+  });
+  it('falls back to defaults on invalid style input', () => {
+    expect(cleanCaptions({ font: 'x' as never, color: 'red', size: 9999, words: 0, position: 'side' as never })).toEqual({ ...cleanCaptions(), size: 140, words: 1 });
+  });
+  it('starts a new group after a sentence end', () => {
+    const ev = buildAss([{ t0: 0, t1: 0.3, text: 'Olá.' }, { t0: 0.3, t1: 0.6, text: 'Hoje' }]).split('\n').filter((l) => l.startsWith('Dialogue'));
+    expect(ev[1]).not.toContain('Olá');
   });
 });
 
@@ -59,5 +78,10 @@ describe('validateStory', () => {
     const seg = (video: number) => ({ video, start: 0, end: 2, why: '', crop: 'center' as const });
     const s = validateStory({ title: 't', segments: [seg(0), seg(5), seg(0)], lines: [], introAt: 2 }, { videos });
     expect(s.introAt).toBe(1);
+  });
+
+  it('normalises hashtags', () => {
+    const s = validateStory({ title: 't', hashtags: ['receita', '#arroz doce', '#', ''], segments: [], lines: [] }, { videos });
+    expect(s.hashtags).toEqual(['#receita', '#arrozdoce']);
   });
 });
