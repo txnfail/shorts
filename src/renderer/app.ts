@@ -5,6 +5,7 @@ declare const api: {
   pathOf(f: File): string;
   onStatus(cb: (text: string, pct?: number) => void): void;
   onWarn(cb: (text: string) => void): void;
+  onUpdate(cb: (version: string) => void): void;
 };
 
 const $ = <T extends HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
@@ -33,6 +34,14 @@ api.onStatus((s, pct) => {
 });
 let warning = ''; // shown when the current call finishes, instead of clearing the footer
 api.onWarn((w) => (warning = w));
+api.onUpdate((v) => {
+  const b = $<HTMLButtonElement>('#update');
+  b.textContent = `Nova versão ${v} · Instalar agora`;
+  b.hidden = false;
+  b.onclick = () => {
+    if (confirm(`Instalar a versão ${v}? O Shorts fecha e volta a abrir sozinho. Grava o que estiveres a fazer antes.`)) act('installUpdate');
+  };
+});
 
 // Runs a main-process call with buttons locked and errors shown in the footer.
 async function act(name: string, ...args: unknown[]) {
@@ -102,6 +111,10 @@ function meter(stream: MediaStream, btn: HTMLElement) {
 
 // ---------- Video recording: camera, or screen + microphone ----------
 type Kind = 'camera' | 'screen';
+const WINDOWS = navigator.userAgent.includes('Windows');
+// Screen recording options; computer sound exists only on Windows (see setDisplayMediaRequestHandler).
+const recOpts = { mic: true, sys: WINDOWS };
+const screenLabel = () => ['o ecrã', recOpts.sys && 'som do computador', recOpts.mic && 'microfone'].filter(Boolean).join(' + ');
 let vrec: { rec: MediaRecorder; stream: MediaStream; kind: Kind; t0: number } | null = null;
 let timer = 0;
 
@@ -124,6 +137,8 @@ function pickSource(sources: { id: string; name: string; thumb: string }[]): Pro
 }
 
 async function startVideo(kind: Kind) {
+  const owned: MediaStreamTrack[] = []; // source tracks behind the mix: stopping them turns off the mic/capture indicators
+  let mix: AudioContext | undefined;
   try {
     let stream: MediaStream;
     if (kind === 'camera') {
@@ -136,9 +151,19 @@ async function startVideo(kind: Kind) {
         if (!id) return;
         await api.call('setScreenSource', id);
       }
-      const screen = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
-      const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream = new MediaStream([...screen.getVideoTracks(), ...mic.getAudioTracks()]);
+      const screen = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: recOpts.sys });
+      const mic = recOpts.mic ? await navigator.mediaDevices.getUserMedia({ audio: true }) : new MediaStream();
+      owned.push(...screen.getTracks(), ...mic.getTracks());
+      let audio: MediaStreamTrack[] = [];
+      const sounds = [screen, mic].filter((s) => s.getAudioTracks().length);
+      if (sounds.length) {
+        // MediaRecorder records only one audio track: mix computer sound + voice into one.
+        mix = new AudioContext();
+        const dst = mix.createMediaStreamDestination();
+        for (const s of sounds) mix.createMediaStreamSource(s).connect(dst);
+        audio = dst.stream.getAudioTracks();
+      }
+      stream = new MediaStream([...screen.getVideoTracks(), ...audio]);
       screen.getVideoTracks()[0].onended = () => vrec?.rec.state === 'recording' && vrec.rec.stop(); // OS "stop sharing"
     }
     const mimeType = ['video/webm;codecs=vp9,opus', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
@@ -146,7 +171,8 @@ async function startVideo(kind: Kind) {
     const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8_000_000 });
     rec.ondataavailable = (e) => chunks.push(e.data);
     rec.onstop = async () => {
-      stream.getTracks().forEach((t) => t.stop());
+      [...stream.getTracks(), ...owned].forEach((t) => t.stop());
+      mix?.close();
       clearInterval(timer);
       vrec = null;
       render();
@@ -174,14 +200,16 @@ const screens: (() => string)[] = [
     <p class="help">Arrasta para aqui os vídeos originais (até 5 min cada). A fala de cada um é transcrita no teu computador.</p>
     ${vrec ? `
       <div class="card">
-        <div class="row"><span class="dot"></span><strong>A gravar ${vrec.kind === 'camera' ? 'com a câmara' : 'o ecrã + microfone'}</strong>
+        <div class="row"><span class="dot"></span><strong>A gravar ${vrec.kind === 'camera' ? 'com a câmara' : screenLabel()}</strong>
           <span id="recTime">00:00 / 05:00</span><span style="flex:1"></span><button class="btn rec" id="stopVideo">■ Parar e guardar</button></div>
         <p><video id="live" class="live" muted autoplay playsinline></video></p>
       </div>` : `
       <div class="drop" id="drop" tabindex="0">Larga os vídeos aqui<br><span class="muted">ou</span> <button class="btn ghost" id="pick">Escolher ficheiros</button></div>
       <div class="row" style="margin-top:12px">
         <button class="btn ghost" id="recCamera"><span class="recdot" aria-hidden="true"></span>Gravar com a câmara</button>
-        <button class="btn ghost" id="recScreen"><span class="recdot" aria-hidden="true"></span>Gravar o ecrã + microfone</button>
+        <button class="btn ghost" id="recScreen"><span class="recdot" aria-hidden="true"></span>Gravar o ecrã</button>
+        <label><input type="checkbox" id="optMic" ${recOpts.mic ? 'checked' : ''}> Microfone</label>
+        ${WINDOWS ? `<label><input type="checkbox" id="optSys" ${recOpts.sys ? 'checked' : ''}> Som do computador</label>` : ''}
       </div>`}
     <input type="file" id="file" accept="video/*" multiple hidden>
     ${p.videos.map((v, i) => `
@@ -335,6 +363,8 @@ function wire() {
   }
   if ($('#recCamera')) $('#recCamera').onclick = () => startVideo('camera');
   if ($('#recScreen')) $('#recScreen').onclick = () => startVideo('screen');
+  if ($('#optMic')) $<HTMLInputElement>('#optMic').onchange = (e) => (recOpts.mic = (e.target as HTMLInputElement).checked);
+  if ($('#optSys')) $<HTMLInputElement>('#optSys').onchange = (e) => (recOpts.sys = (e.target as HTMLInputElement).checked);
   main.querySelectorAll<HTMLButtonElement>('[data-see-video]').forEach((b) => (b.onclick = () => {
     const i = Number(b.dataset.seeVideo);
     const slot = $(`[data-video-slot="${i}"]`);

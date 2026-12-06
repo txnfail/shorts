@@ -17,7 +17,7 @@ npm test           # vitest: unit tests + a real FFmpeg export test
 npx tsc            # typecheck (noEmit)
 ```
 
-Release: `git tag vX.Y.Z && git push && git push --tags`. GitHub Actions (`.github/workflows/windows.yml`) builds `Shorts Setup X.Y.Z.exe` on a Windows runner and publishes it as a GitHub Release; the version comes from the tag (`npm pkg set version`), so `package.json` does not need editing. A tag with no new commits republishes old code. The app is unsigned (SmartScreen warning).
+Release: `git tag vX.Y.Z && git push && git push --tags`. GitHub Actions (`.github/workflows/windows.yml`) builds `Shorts-Setup-X.Y.Z.exe` on a Windows runner and publishes it as a GitHub Release; the version comes from the tag (`npm pkg set version`), so `package.json` does not need editing. A tag with no new commits republishes old code. The app is unsigned (SmartScreen warning). The release also carries `latest.yml`: the installed app (Windows only, via `electron-updater`) checks it at startup and shows a "Nova versão" button in the footer; nothing downloads until the user clicks. This needs the repo to be public.
 
 ## The 5 phases
 

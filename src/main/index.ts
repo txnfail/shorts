@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { autoUpdater } from 'electron-updater';
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, session, shell, systemPreferences } from 'electron';
 import { MAX_SEC, type Project, type ProjectInfo, type Status, type Video } from '../types';
 import { getSettings, makeStory, pickTakes, setCaptions, setClip, setSettings } from './ai';
@@ -224,6 +225,11 @@ const handlers: Record<string, (...a: any[]) => unknown> = {
   },
 
   getSettings,
+  // The user chose to update: download, then the installer replaces the app and reopens it.
+  installUpdate: async () => {
+    await autoUpdater.downloadUpdate();
+    autoUpdater.quitAndInstall(true, true);
+  },
   setSettings: (cap: number, key?: string) => (setSettings(cap, key), getSettings()),
   setCaptions: (c: unknown) => (setCaptions(c && typeof c === 'object' ? c : {}), getSettings()),
   setClip: async (kind: 'intro' | 'outro', file?: string) => {
@@ -242,8 +248,11 @@ app.whenReady().then(async () => {
   // Screen recording: the OS picker (macOS 15+) lets the user choose a screen or window; elsewhere the source the
   // renderer picked (screenSources), falling back to the first screen if that window has since closed.
   session.defaultSession.setDisplayMediaRequestHandler(
-    (_req, cb) => desktopCapturer.getSources({ types: ['screen', 'window'] })
-      .then((s) => cb({ video: s.find((x) => x.id === screenSource) ?? s.find((x) => x.id.startsWith('screen:')) ?? s[0] })),
+    (req, cb) => desktopCapturer.getSources({ types: ['screen', 'window'] }).then((s) => cb({
+      video: s.find((x) => x.id === screenSource) ?? s.find((x) => x.id.startsWith('screen:')) ?? s[0],
+      // Windows can capture everything the computer plays (game, music...); not supported on macOS here.
+      ...(req.audioRequested && process.platform === 'win32' ? { audio: 'loopback' as const } : {}),
+    })),
     { useSystemPicker: true },
   );
   for (const [name, fn] of Object.entries(handlers)) {
@@ -262,6 +271,14 @@ app.whenReady().then(async () => {
     webPreferences: { preload: path.join(__dirname, '..', 'preload.js') },
   });
   win.loadFile(path.join(__dirname, '..', 'index.html'));
+  // Updates from the GitHub Releases (Windows installer only): the app only says a new version exists;
+  // nothing is downloaded or installed until the user clicks.
+  if (app.isPackaged && process.platform === 'win32') {
+    autoUpdater.autoDownload = false;
+    autoUpdater.on('update-available', (u) => win.webContents.send('update', u.version));
+    autoUpdater.on('download-progress', (d) => status('A descarregar a nova versão', d.percent));
+    win.webContents.once('did-finish-load', () => autoUpdater.checkForUpdates().catch(() => {})); // offline: just no notice
+  }
 });
 
 app.on('window-all-closed', () => app.quit());
