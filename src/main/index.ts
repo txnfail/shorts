@@ -111,6 +111,7 @@ async function addVideos(files: string[]) {
   return project;
 }
 
+let screenSource = ''; // desktopCapturer id picked in the renderer (Windows/Linux)
 const handlers: Record<string, (...a: any[]) => unknown> = {
   load: () => project,
   newProject: () => (project = newProject()),
@@ -134,6 +135,12 @@ const handlers: Record<string, (...a: any[]) => unknown> = {
     fs.rmSync(base + '.webm');
     return addVideos([base + '.mp4']);
   },
+  // Windows/Linux have no OS picker: the renderer shows these and sends back the chosen id. macOS uses its own picker.
+  screenSources: async () =>
+    process.platform === 'darwin' ? [] :
+      (await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 } }))
+        .map((s) => ({ id: s.id, name: s.name, thumb: s.thumbnail.toDataURL() })),
+  setScreenSource: (id: string) => void (screenSource = String(id)),
   askCamera: () => process.platform !== 'darwin' || systemPreferences.askForMediaAccess('camera'),
   removeVideo: (i: number) => {
     project.videos.splice(i, 1);
@@ -232,9 +239,11 @@ app.whenReady().then(async () => {
   project = lastProject();
   // No default Electron menu. macOS keeps only the app and Edit menus: without Edit, Cmd+C/V/Z stop working in text fields.
   Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }]) : null);
-  // Screen recording: the OS picker (macOS 15+) lets the user choose a screen or window; otherwise the first screen.
+  // Screen recording: the OS picker (macOS 15+) lets the user choose a screen or window; elsewhere the source the
+  // renderer picked (screenSources), falling back to the first screen if that window has since closed.
   session.defaultSession.setDisplayMediaRequestHandler(
-    (_req, cb) => desktopCapturer.getSources({ types: ['screen'] }).then((s) => cb({ video: s[0] })),
+    (_req, cb) => desktopCapturer.getSources({ types: ['screen', 'window'] })
+      .then((s) => cb({ video: s.find((x) => x.id === screenSource) ?? s.find((x) => x.id.startsWith('screen:')) ?? s[0] })),
     { useSystemPicker: true },
   );
   for (const [name, fn] of Object.entries(handlers)) {

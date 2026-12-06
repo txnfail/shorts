@@ -105,6 +105,24 @@ type Kind = 'camera' | 'screen';
 let vrec: { rec: MediaRecorder; stream: MediaStream; kind: Kind; t0: number } | null = null;
 let timer = 0;
 
+// Native <dialog>: Escape cancels, focus stays inside. Resolves to the chosen source id, or '' if cancelled.
+function pickSource(sources: { id: string; name: string; thumb: string }[]): Promise<string> {
+  const d = document.createElement('dialog');
+  d.className = 'picker';
+  d.innerHTML = `<h3>O que queres gravar?</h3><div class="sources">${sources.map((s) => `
+    <button class="btn ghost" data-src="${esc(s.id)}"><img src="${s.thumb}" alt=""><span>${esc(s.id.startsWith('screen:') ? 'Ecrã: ' + s.name : s.name)}</span></button>`).join('')}
+    </div><p><button class="btn ghost" value="">Cancelar</button></p>`;
+  document.body.append(d);
+  return new Promise((done) => {
+    d.onclick = (e) => {
+      const b = (e.target as HTMLElement).closest('button');
+      if (b) d.close(b.dataset.src ?? '');
+    };
+    d.onclose = () => (d.remove(), done(d.returnValue));
+    d.showModal();
+  });
+}
+
 async function startVideo(kind: Kind) {
   try {
     let stream: MediaStream;
@@ -112,6 +130,12 @@ async function startVideo(kind: Kind) {
       await api.call('askCamera');
       stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: true });
     } else {
+      const sources = await api.call<{ id: string; name: string; thumb: string }[]>('screenSources');
+      if (sources.length > 1) {
+        const id = await pickSource(sources);
+        if (!id) return;
+        await api.call('setScreenSource', id);
+      }
       const screen = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
       const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream = new MediaStream([...screen.getVideoTracks(), ...mic.getAudioTracks()]);
