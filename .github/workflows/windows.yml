@@ -1,0 +1,45 @@
+name: Instalador Windows
+
+# Runs when a version tag is pushed (git tag v0.2.0 && git push --tags) or by hand from the Actions tab.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write # to publish the installer as a GitHub Release
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      WHISPER_RELEASE: b5907 # whisper.cpp build with whisper-bin-x64.zip; bump on purpose, not automatically
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci # also downloads the Windows ffmpeg.exe via ffmpeg-static
+      - run: npm test
+      - name: Whisper para Windows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$WHISPER_RELEASE" --repo ggml-org/whisper.cpp -p whisper-bin-x64.zip
+          unzip -q whisper-bin-x64.zip -d whisper
+          mkdir -p bin
+          cp whisper/Release/whisper-cli.exe whisper/Release/*.dll bin/
+      - run: npm run build
+      - run: npx electron-builder --win --x64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shorts-Windows
+          path: release/*.exe
+      - name: Publicar a versão
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/*.exe --title "Shorts $GITHUB_REF_NAME" --generate-notes

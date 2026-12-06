@@ -1,0 +1,193 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { app, BrowserWindow, desktopCapturer, ipcMain, session, shell, systemPreferences } from 'electron';
+import type { Project, ProjectInfo, Status, Video } from '../types';
+import { getSettings, makeStory, pickTakes, setSettings } from './ai';
+import { exportShort, measure, probe, toMp4, toWav, transcribe } from './media';
+
+let win: BrowserWindow;
+const status: Status = (text, pct) => win.webContents.send('status', text, pct);
+const projectsDir = () => path.join(app.getPath('userData'), 'projects');
+const saveProject = (p: Project) => fs.writeFileSync(path.join(p.dir, 'project.json'), JSON.stringify(p, null, 2));
+
+const DEFAULT_NAME = 'Projeto sem nome';
+
+function newProject(): Project {
+  const dir = path.join(projectsDir(), new Date().toISOString().replace(/[:.]/g, '-'));
+  fs.mkdirSync(dir, { recursive: true });
+  const p: Project = { dir, name: DEFAULT_NAME, videos: [], intent: { text: '', targetSec: 30, tone: 'enérgico e próximo' }, takes: [], chosen: [] };
+  saveProject(p);
+  return p;
+}
+
+function readProject(dir: string): Project {
+  const p = JSON.parse(fs.readFileSync(path.join(dir, 'project.json'), 'utf8')) as Project;
+  return { ...p, dir, name: p.name ?? p.story?.title ?? DEFAULT_NAME }; // projects from before names existed
+}
+
+function listProjects(): ProjectInfo[] {
+  if (!fs.existsSync(projectsDir())) return [];
+  return fs.readdirSync(projectsDir())
+    .map((d) => path.join(projectsDir(), d))
+    .flatMap((dir) => {
+      try {
+        const p = readProject(dir);
+        const updated = fs.statSync(path.join(dir, 'project.json')).mtimeMs;
+        return [{ dir, name: p.name, updated, videos: p.videos.length, exported: fs.existsSync(path.join(dir, 'short.mp4')) }];
+      } catch {
+        return []; // folder without a readable project.json
+      }
+    })
+    .sort((a, b) => b.updated - a.updated);
+}
+
+// Paths come from the renderer: only folders directly inside our projects folder are accepted.
+function ownProject(dir: string): string {
+  const resolved = path.resolve(dir);
+  if (path.dirname(resolved) !== path.resolve(projectsDir()) || !fs.existsSync(path.join(resolved, 'project.json')))
+    throw new Error('Projeto inválido');
+  return resolved;
+}
+
+const lastProject = (): Project => {
+  const last = listProjects()[0];
+  return last ? readProject(last.dir) : newProject();
+};
+
+// The renderer sends the whole project back; only fields it may edit are taken, dir stays ours.
+function merge(cur: Project, next: Project): Project {
+  return { ...cur, name: next.name.trim() || cur.name, intent: next.intent, story: next.story, chosen: next.chosen };
+}
+
+let project: Project;
+
+async function recordingToTake(bytes: ArrayBuffer, name: string) {
+  const webm = path.join(project.dir, name + '.webm');
+  const wav = path.join(project.dir, name + '.wav');
+  fs.writeFileSync(webm, Buffer.from(bytes));
+  await toWav(webm, wav);
+  const words = await transcribe(wav, status, (pct) => status('A transcrever a gravação', pct));
+  return { file: wav, words, ...(await measure(wav)) };
+}
+
+async function addVideos(files: string[]) {
+  const todo = files.filter((f) => !project.videos.some((v) => v.file === f));
+  for (const [i, file] of todo.entries()) {
+    // Overall bar across all files: audio extraction is ~20% of a file's time, transcription ~80%.
+    const label = `Vídeo ${i + 1} de ${todo.length} (${path.basename(file)})`;
+    const overall = (frac: number) => ((i + frac) / todo.length) * 100;
+    status(`${label}: a ler`, overall(0));
+    const info = await probe(file);
+    let words: Video['words'] = [];
+    if (info.hasAudio) {
+      const wav = path.join(project.dir, `video${project.videos.length}.wav`);
+      await toWav(file, wav, (sec) => status(`${label}: a extrair o áudio`, overall(0.2 * Math.min(1, sec / info.duration))));
+      words = await transcribe(wav, status, (pct) => status(`${label}: a transcrever ${pct}%`, overall(0.2 + 0.8 * (pct / 100))));
+    }
+    project.videos.push({ ...info, words });
+    saveProject(project);
+  }
+  return project;
+}
+
+const handlers: Record<string, (...a: any[]) => unknown> = {
+  load: () => project,
+  newProject: () => (project = newProject()),
+  update: (p: Project) => (saveProject((project = merge(project, p))), project),
+
+  listProjects,
+  openProject: (dir: string) => (project = readProject(ownProject(dir))),
+  deleteProject: async (dir: string) => {
+    const target = ownProject(dir);
+    await shell.trashItem(target); // to the Trash, so it can be recovered
+    if (path.resolve(project.dir) === target) project = lastProject();
+    return project;
+  },
+
+  addVideos,
+  // Camera or screen recording (webm from MediaRecorder) → mp4 in the project → imported like a dropped file.
+  saveVideo: async (bytes: ArrayBuffer, kind: 'camera' | 'screen') => {
+    const base = path.join(project.dir, `${kind === 'camera' ? 'camara' : 'ecra'}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+    fs.writeFileSync(base + '.webm', Buffer.from(bytes));
+    await toMp4(base + '.webm', base + '.mp4', (sec) => status(`A guardar a gravação (${Math.round(sec)} s convertidos)`));
+    fs.rmSync(base + '.webm');
+    return addVideos([base + '.mp4']);
+  },
+  askCamera: () => process.platform !== 'darwin' || systemPreferences.askForMediaAccess('camera'),
+  removeVideo: (i: number) => {
+    project.videos.splice(i, 1);
+    project.story = undefined; // segment indexes would point at the wrong video
+    saveProject(project);
+    return project;
+  },
+
+  recordIntent: async (bytes: ArrayBuffer) => {
+    const take = await recordingToTake(bytes, 'intent');
+    project.intent.text = take.words.map((w) => w.text).join(' ');
+    saveProject(project);
+    return project;
+  },
+
+  makeStory: async () => {
+    if (!project.videos.length) throw new Error('Importa primeiro os vídeos.');
+    status('O Claude está a ver os vídeos e a montar a história...');
+    project.story = await makeStory(project);
+    if (project.name === DEFAULT_NAME) project.name = project.story.title;
+    project.takes = project.story.lines.map(() => []);
+    project.chosen = project.story.lines.map(() => ({ take: -1, reason: '' }));
+    saveProject(project);
+    return project;
+  },
+
+  recordTake: async (line: number, bytes: ArrayBuffer) => {
+    if (!project.story?.lines[line]) throw new Error('Linha inexistente');
+    project.takes[line] ??= [];
+    project.takes[line].push(await recordingToTake(bytes, `line${line}_take${project.takes[line].length}`));
+    saveProject(project);
+    return project;
+  },
+
+  pickTakes: async () => {
+    status('O Claude está a ouvir (pelas transcrições) os takes...');
+    project.chosen = await pickTakes(project);
+    saveProject(project);
+    return project;
+  },
+
+  export: async () => {
+    const out = await exportShort(project, status);
+    shell.showItemInFolder(out);
+    return out;
+  },
+
+  getSettings,
+  setSettings: (cap: number, key?: string) => (setSettings(cap, key), getSettings()),
+};
+
+app.whenReady().then(async () => {
+  if (process.platform === 'darwin') await systemPreferences.askForMediaAccess('microphone');
+  project = lastProject();
+  // Screen recording: the OS picker (macOS 15+) lets the user choose a screen or window; otherwise the first screen.
+  session.defaultSession.setDisplayMediaRequestHandler(
+    (_req, cb) => desktopCapturer.getSources({ types: ['screen'] }).then((s) => cb({ video: s[0] })),
+    { useSystemPicker: true },
+  );
+  for (const [name, fn] of Object.entries(handlers)) {
+    ipcMain.handle(name, async (_e, ...args) => {
+      try {
+        return { ok: await fn(...args) };
+      } catch (e) {
+        status('');
+        return { error: e instanceof Error ? e.message : String(e) };
+      }
+    });
+  }
+  win = new BrowserWindow({
+    width: 1200,
+    height: 820,
+    webPreferences: { preload: path.join(__dirname, '..', 'preload.js') },
+  });
+  win.loadFile(path.join(__dirname, '..', 'index.html'));
+});
+
+app.on('window-all-closed', () => app.quit());

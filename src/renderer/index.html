@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src file:; img-src file: data:; style-src 'self' 'unsafe-inline'">
+<title>Shorts</title>
+<style>
+  :root { --bg:#16161a; --panel:#222228; --line:#33333b; --text:#ececf1; --muted:#9a9aa6; --accent:#ffd23f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); display:flex; flex-direction:column; height:100vh; }
+  nav { display:flex; gap:4px; padding:10px 14px; border-bottom:1px solid var(--line); align-items:center; }
+  nav button { background:none; border:0; color:var(--muted); padding:8px 12px; border-radius:6px; font:inherit; cursor:pointer; }
+  nav button[aria-current="page"] { background:var(--panel); color:var(--text); }
+  nav .spacer { flex:1; }
+  nav .sep { width:1px; height:22px; background:var(--line); margin:0 6px; }
+  #current { max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .live { width:100%; max-width:640px; max-height:360px; background:#000; border-radius:8px; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#e5484d; animation:blink 1s infinite; }
+  @keyframes blink { 50% { opacity:.25; } }
+  @media (prefers-reduced-motion: reduce) { .dot { animation:none; } }
+  main { flex:1; overflow:auto; padding:20px 24px; }
+  footer { padding:8px 14px; border-top:1px solid var(--line); color:var(--muted); min-height:36px; display:flex; gap:12px; align-items:center; }
+  footer progress { width:260px; height:8px; accent-color:var(--accent); }
+  footer.error { color:#ff7a7a; }
+  h2 { margin:0 0 6px; font-size:20px; }
+  p.help { color:var(--muted); margin:0 0 16px; }
+  .btn { background:var(--accent); color:#111; border:0; padding:9px 16px; border-radius:6px; font:inherit; font-weight:600; cursor:pointer; }
+  .btn.ghost { background:var(--panel); color:var(--text); }
+  .btn.rec { background:#e5484d; color:#fff; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  .drop { border:2px dashed var(--line); border-radius:10px; padding:40px; text-align:center; color:var(--muted); }
+  .drop.over { border-color:var(--accent); color:var(--text); }
+  .card { background:var(--panel); border-radius:8px; padding:12px 14px; margin:10px 0; }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  .muted { color:var(--muted); font-size:13px; }
+  textarea, input, select { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px; font:inherit; }
+  textarea { width:100%; min-height:140px; }
+  .grid { display:grid; grid-template-columns: 1fr 300px; gap:20px; align-items:start; }
+  video { width:100%; max-height:520px; background:#000; border-radius:8px; }
+  label { display:inline-flex; gap:6px; align-items:center; }
+  .chosen { outline:2px solid var(--accent); }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+</style>
+</head>
+<body>
+  <nav aria-label="Fases">
+    <button data-tab="6">☰ Projetos</button>
+    <span class="sep"></span>
+    <button data-tab="0">1. Importar</button>
+    <button data-tab="1">2. Intenção</button>
+    <button data-tab="2">3. História</button>
+    <button data-tab="3">4. Narração</button>
+    <button data-tab="4">5. Exportar</button>
+    <span class="spacer"></span>
+    <span id="current" class="muted"></span>
+    <button data-tab="5">Definições</button>
+  </nav>
+  <main id="main"></main>
+  <footer id="status"><span id="statusText" role="status" aria-live="polite"></span><progress id="statusBar" max="100" hidden aria-label="Progresso"></progress></footer>
+  <script src="app.js"></script>
+</body>
+</html>
