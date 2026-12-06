@@ -7,5 +7,6 @@ contextBridge.exposeInMainWorld('api', {
     return r.ok;
   },
   pathOf: (f: File) => webUtils.getPathForFile(f),
+  onWarn: (cb: (text: string) => void) => ipcRenderer.on('warn', (_e, text) => cb(text)),
   onStatus: (cb: (text: string, pct?: number) => void) => ipcRenderer.on('status', (_e, text, pct) => cb(text, pct)),
 });

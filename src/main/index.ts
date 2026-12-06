@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, desktopCapturer, ipcMain, session, shell, systemPreferences } from 'electron';
-import type { Project, ProjectInfo, Status, Video } from '../types';
+import { MAX_SEC, type Project, type ProjectInfo, type Status, type Video } from '../types';
 import { getSettings, makeStory, pickTakes, setSettings } from './ai';
 import { exportShort, measure, probe, toMp4, toWav, transcribe } from './media';
 
@@ -56,7 +56,9 @@ const lastProject = (): Project => {
 
 // The renderer sends the whole project back; only fields it may edit are taken, dir stays ours.
 function merge(cur: Project, next: Project): Project {
-  return { ...cur, name: next.name.trim() || cur.name, intent: next.intent, story: next.story, chosen: next.chosen };
+  return { ...cur, name: next.name.trim() || cur.name,
+    intent: { ...next.intent, targetSec: Math.min(MAX_SEC, Math.max(5, Number(next.intent.targetSec) || 30)) },
+    story: next.story, chosen: next.chosen };
 }
 
 let project: Project;
@@ -70,14 +72,26 @@ async function recordingToTake(bytes: ArrayBuffer, name: string) {
   return { file: wav, words, ...(await measure(wav)) };
 }
 
+const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+
 async function addVideos(files: string[]) {
-  const todo = files.filter((f) => !project.videos.some((v) => v.file === f));
+  const fresh = files.filter((f) => !project.videos.some((v) => v.file === f));
+  const infos = new Map<string, Awaited<ReturnType<typeof probe>>>();
+  for (const f of fresh) infos.set(f, await probe(f));
+  const tooLong = fresh.filter((f) => infos.get(f)!.duration > MAX_SEC + 0.5);
+  const todo = fresh.filter((f) => !tooLong.includes(f));
+  if (tooLong.length) {
+    const list = tooLong.map((f) => `${path.basename(f)} (${mmss(infos.get(f)!.duration)})`).join(', ');
+    const msg = `Vídeos com mais de 5 min não são importados: ${list}. Corta-os antes de os importar.`;
+    if (!todo.length) throw new Error(msg);
+    win.webContents.send('warn', msg); // the others still get imported
+  }
   for (const [i, file] of todo.entries()) {
     // Overall bar across all files: audio extraction is ~20% of a file's time, transcription ~80%.
     const label = `Vídeo ${i + 1} de ${todo.length} (${path.basename(file)})`;
     const overall = (frac: number) => ((i + frac) / todo.length) * 100;
     status(`${label}: a ler`, overall(0));
-    const info = await probe(file);
+    const info = infos.get(file)!;
     let words: Video['words'] = [];
     if (info.hasAudio) {
       const wav = path.join(project.dir, `video${project.videos.length}.wav`);

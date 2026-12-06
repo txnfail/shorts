@@ -1,9 +1,10 @@
-import type { Project, ProjectInfo, Settings } from '../types';
+import { MAX_SEC, type Project, type ProjectInfo, type Settings } from '../types';
 
 declare const api: {
   call<T = Project>(name: string, ...args: unknown[]): Promise<T>;
   pathOf(f: File): string;
   onStatus(cb: (text: string, pct?: number) => void): void;
+  onWarn(cb: (text: string) => void): void;
 };
 
 const $ = <T extends HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
@@ -24,6 +25,8 @@ function setStatus(s: string, error = false, pct?: number) {
   if (pct !== undefined) statusBar.value = pct;
 }
 api.onStatus((s, pct) => setStatus(s, false, pct));
+let warning = ''; // shown when the current call finishes, instead of clearing the footer
+api.onWarn((w) => (warning = w));
 
 // Runs a main-process call with buttons locked and errors shown in the footer.
 async function act(name: string, ...args: unknown[]) {
@@ -31,7 +34,8 @@ async function act(name: string, ...args: unknown[]) {
   try {
     const r = await api.call(name, ...args);
     if (r && typeof r === 'object' && 'videos' in r) p = r as Project;
-    setStatus('');
+    setStatus(warning, !!warning);
+    warning = '';
     return r;
   } catch (e) {
     setStatus((e as Error).message, true);
@@ -91,7 +95,10 @@ async function startVideo(kind: Kind) {
     vrec = { rec, stream, kind, t0: Date.now() };
     timer = window.setInterval(() => {
       const el = document.getElementById('recTime');
-      if (el && vrec) el.textContent = new Date(Date.now() - vrec.t0).toISOString().slice(14, 19);
+      if (!vrec) return;
+      const ms = Date.now() - vrec.t0;
+      if (el) el.textContent = new Date(ms).toISOString().slice(14, 19) + ' / 05:00';
+      if (ms >= MAX_SEC * 1000 && vrec.rec.state === 'recording') vrec.rec.stop(); // same limit as imported videos
     }, 500);
     render();
   } catch (e) {
@@ -103,11 +110,11 @@ async function startVideo(kind: Kind) {
 const screens: (() => string)[] = [
   () => `
     <h2>1. Importar vídeos</h2>
-    <p class="help">Arrasta para aqui os vídeos originais. A fala de cada um é transcrita no teu computador.</p>
+    <p class="help">Arrasta para aqui os vídeos originais (até 5 min cada). A fala de cada um é transcrita no teu computador.</p>
     ${vrec ? `
       <div class="card">
         <div class="row"><span class="dot"></span><strong>A gravar ${vrec.kind === 'camera' ? 'com a câmara' : 'o ecrã + microfone'}</strong>
-          <span id="recTime">00:00</span><span style="flex:1"></span><button class="btn rec" id="stopVideo">■ Parar e guardar</button></div>
+          <span id="recTime">00:00 / 05:00</span><span style="flex:1"></span><button class="btn rec" id="stopVideo">■ Parar e guardar</button></div>
         <p><video id="live" class="live" muted autoplay playsinline></video></p>
       </div>` : `
       <div class="drop" id="drop" tabindex="0">Larga os vídeos aqui<br><span class="muted">ou</span> <button class="btn ghost" id="pick">Escolher ficheiros</button></div>
@@ -129,7 +136,7 @@ const screens: (() => string)[] = [
     <div class="row"><button class="btn" id="recIntent">● Gravar intenção</button><span class="muted">ou escreve:</span></div>
     <p><textarea id="intent" aria-label="Intenção">${esc(p.intent.text)}</textarea></p>
     <div class="row">
-      <label>Duração <select id="target">${[15, 30, 45, 60].map((s) => `<option ${s === p.intent.targetSec ? 'selected' : ''}>${s}</option>`).join('')}</select> s</label>
+      <label>Duração <select id="target">${[15, 30, 45, 60, 90, 120, 180, 240, MAX_SEC].map((s) => `<option value="${s}" ${s === p.intent.targetSec ? 'selected' : ''}>${s < 60 ? s + ' s' : s / 60 + ' min'}</option>`).join('')}</select></label>
       <label>Tom <input id="tone" value="${esc(p.intent.tone)}"></label>
     </div>`,
 

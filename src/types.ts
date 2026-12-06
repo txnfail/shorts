@@ -35,6 +35,9 @@ export type Project = {
   chosen: { take: number; reason: string }[]; // chosen[lineIndex]
 };
 
+// Longest source video (import and recording) and longest short.
+export const MAX_SEC = 300;
+
 // pct 0–100; without pct the app shows only the text.
 export type Status = (text: string, pct?: number) => void;
 
