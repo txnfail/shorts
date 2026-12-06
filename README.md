@@ -36,13 +36,14 @@ Os projetos ficam em `~/Library/Application Support/shorts/projects/` (Mac) ou `
 
 O GitHub gera o instalador numa máquina Windows (`.github/workflows/windows.yml`):
 
-1. Muda a versão em `package.json` (ex.: `0.2.0`).
-2. Faz commit e cria a etiqueta da versão:
+1. Faz commit das alterações e cria a etiqueta da nova versão (o número sai da etiqueta, não é preciso mexer no `package.json`):
 
 ```bash
-git tag v0.2.0 && git push && git push --tags
+git tag v0.3.0 && git push && git push --tags
 ```
 
-3. Em poucos minutos, o `Shorts Setup 0.2.0.exe` aparece em **Releases** no GitHub.
+2. Em poucos minutos, o `Shorts Setup 0.3.0.exe` aparece em **Releases** no GitHub.
+
+Uma etiqueta sem commits novos gera um instalador com o mesmo código da versão anterior.
 
 A app não está assinada: na instalação o Windows mostra "O Windows protegeu o PC" → "Mais informações" → "Executar mesmo assim".
