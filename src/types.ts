@@ -13,7 +13,8 @@ export type Video = {
 export type Crop = 'left' | 'center' | 'right';
 export type Segment = { video: number; start: number; end: number; why: string; crop: Crop };
 export type Line = { text: string; segment: number };
-export type Story = { title: string; segments: Segment[]; lines: Line[] };
+// introAt: how many segments play before the intro video (0 = at the start); chosen by Claude when an intro is set.
+export type Story = { title: string; segments: Segment[]; lines: Line[]; introAt?: number };
 
 export type Take = {
   file: string; // wav 16 kHz mono
@@ -43,4 +44,4 @@ export type Status = (text: string, pct?: number) => void;
 
 export type ProjectInfo = { dir: string; name: string; updated: number; videos: number; exported: boolean };
 
-export type Settings = { capUsd: number; spent: { month: string; usd: number }; hasKey: boolean; intro?: string };
+export type Settings = { capUsd: number; spent: { month: string; usd: number }; hasKey: boolean; intro?: string; outro?: string };

@@ -54,4 +54,10 @@ describe('validateStory', () => {
     expect(s.segments.map((g) => [g.start, g.end])).toEqual([[0, 4], [8, 10]]);
     expect(s.lines).toEqual([{ text: 'a', segment: 0 }, { text: 'b', segment: 1 }]);
   });
+
+  it('recounts introAt over the segments kept', () => {
+    const seg = (video: number) => ({ video, start: 0, end: 2, why: '', crop: 'center' as const });
+    const s = validateStory({ title: 't', segments: [seg(0), seg(5), seg(0)], lines: [], introAt: 2 }, { videos });
+    expect(s.introAt).toBe(1);
+  });
 });

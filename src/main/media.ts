@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import type { Project, Status, Take, Video, Word } from '../types';
+import type { Crop, Project, Settings, Status, Take, Video, Word } from '../types';
 import { buildAss, wordsFromWhisper } from './text';
 
 // Packaged apps keep the binary outside the asar archive.
@@ -126,29 +126,42 @@ export async function frames(video: Video, dir: string, maxFrames: number): Prom
 // ---------- Export ----------
 const CROP_X = { left: 0, center: 0.5, right: 1 } as const;
 
-export async function exportShort(p: Project, status: Status, intro?: string): Promise<string> {
+export async function exportShort(p: Project, status: Status, clips: Pick<Settings, 'intro' | 'outro'> = {}): Promise<string> {
   const story = p.story;
   if (!story?.segments.length) throw new Error('Ainda não há história para exportar.');
   const inputs: string[] = [];
   const filters: string[] = [];
   const videoIn = p.videos.map((v) => (inputs.push('-i', v.file), inputs.length / 2 - 1));
 
-  // 1) cut, crop to 9:16 and concat the segments
+  // Intro and outro are whole videos, cut into the sequence like segments.
+  type Piece = { hasAudio: boolean; k: number; start: number; end: number; crop: Crop };
+  const clip = async (file?: string): Promise<Piece | undefined> => {
+    if (!file) return undefined;
+    if (!fs.existsSync(file)) throw new Error(`O vídeo ${path.basename(file)} já não existe. Escolhe outro nas Definições.`);
+    const v = await probe(file);
+    inputs.push('-i', file);
+    return { hasAudio: v.hasAudio, k: inputs.length / 2 - 1, start: 0, end: v.duration, crop: 'center' };
+  };
+  const [intro, outro] = [await clip(clips.intro), await clip(clips.outro)];
+  const pieces: Piece[] = story.segments.map((s) => ({ hasAudio: p.videos[s.video].hasAudio, k: videoIn[s.video], start: s.start, end: s.end, crop: s.crop }));
+  if (intro) pieces.splice(Math.min(Math.max(0, story.introAt ?? 0), pieces.length), 0, intro);
+  if (outro) pieces.push(outro);
+
+  // 1) cut, crop to 9:16 and concat; starts[] holds where each story segment begins in the output
   const starts: number[] = [];
   let t = 0;
-  story.segments.forEach((s, i) => {
-    const v = p.videos[s.video], k = videoIn[s.video], len = s.end - s.start;
-    starts.push(t);
+  pieces.forEach((s, i) => {
+    const len = s.end - s.start;
+    if (s !== intro && s !== outro) starts.push(t);
     t += len;
     filters.push(
-      `[${k}:v]trim=${s.start}:${s.end},setpts=PTS-STARTPTS,crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)*${CROP_X[s.crop]}':y='(ih-oh)/2',scale=1080:1920,fps=30,setsar=1[v${i}]`,
-      v.hasAudio
-        ? `[${k}:a]atrim=${s.start}:${s.end},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo[a${i}]`
+      `[${s.k}:v]trim=${s.start}:${s.end},setpts=PTS-STARTPTS,crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)*${CROP_X[s.crop]}':y='(ih-oh)/2',scale=1080:1920,fps=30,setsar=1[v${i}]`,
+      s.hasAudio
+        ? `[${s.k}:a]atrim=${s.start}:${s.end},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${len}[a${i}]`
         : `anullsrc=r=48000:cl=stereo,atrim=0:${len}[a${i}]`,
     );
   });
-  const n = story.segments.length;
-  filters.push(`${story.segments.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${n}:v=1:a=1[vcat][orig]`);
+  filters.push(`${pieces.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${pieces.length}:v=1:a=1[vcat][orig]`);
 
   // 2) narration: each chosen take starts with its segment; original audio ducks under it
   const captionWords: Word[] = [];
@@ -165,9 +178,10 @@ export async function exportShort(p: Project, status: Status, intro?: string): P
   });
   let audio = '[orig]';
   if (narr.length) {
-    filters.push(`${narr.join('')}amix=inputs=${narr.length}:normalize=0,asplit[nm][sc]`);
+    // apad: a sidechain that ends before the main audio stalls sidechaincompress, and the whole export with it
+    filters.push(`${narr.join('')}amix=inputs=${narr.length}:normalize=0,apad,asplit[nm][sc]`);
     filters.push(`[orig][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[duck]`);
-    filters.push(`[duck][nm]amix=inputs=2:normalize=0,alimiter=limit=0.95[aout]`);
+    filters.push(`[duck][nm]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.95[aout]`);
     audio = '[aout]';
   } else {
     // shortcut: without narration the captions come from the original speech; mixing both would stack two caption lines.
@@ -181,28 +195,10 @@ export async function exportShort(p: Project, status: Status, intro?: string): P
   fs.writeFileSync(path.join(p.dir, 'captions.ass'), buildAss(captionWords));
   filters.push(`[vcat]ass=captions.ass[vout]`);
 
-  // 4) optional intro before the short (after captions, so caption times stay as they are)
-  let video = '[vout]';
-  if (intro) {
-    if (!fs.existsSync(intro)) throw new Error(`A intro (${path.basename(intro)}) já não existe. Escolhe outra nas Definições.`);
-    const iv = await probe(intro), len = iv.duration;
-    inputs.push('-i', intro);
-    const k = inputs.length / 2 - 1;
-    filters.push(
-      `[${k}:v]crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)',scale=1080:1920,fps=30,setsar=1,trim=0:${len},setpts=PTS-STARTPTS[iv]`,
-      iv.hasAudio
-        ? `[${k}:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${len},asetpts=PTS-STARTPTS[ia]`
-        : `anullsrc=r=48000:cl=stereo,atrim=0:${len}[ia]`,
-      `[iv][ia]${video}${audio}concat=n=2:v=1:a=1[vfin][afin]`,
-    );
-    [video, audio] = ['[vfin]', '[afin]'];
-    t += len;
-  }
-
   const out = path.join(p.dir, 'short.mp4');
   status('A exportar o vídeo', 0);
   await ffmpeg(
-    [...inputs, '-filter_complex', filters.join(';'), '-map', video, '-map', audio, '-t', String(t),
+    [...inputs, '-filter_complex', filters.join(';'), '-map', '[vout]', '-map', audio, '-t', String(t),
       '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out],
     p.dir,
     (sec) => status('A exportar o vídeo', Math.min(99, (sec / t) * 100)),

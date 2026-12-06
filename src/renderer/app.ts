@@ -148,6 +148,7 @@ const screens: (() => string)[] = [
     <div class="row"><button class="btn" id="makeStory">${st ? 'Refazer história' : 'Criar história'}</button>${st ? `<strong>${esc(st.title)}</strong> <span class="muted">${sec(st.segments.reduce((s, g) => s + g.end - g.start, 0))}</span>` : ''}</div>
     ${st ? `<div class="grid"><div>
       ${st.segments.map((g, i) => `
+        ${st.introAt === i ? '<div class="card muted">▶ Intro</div>' : ''}
         <div class="card">
           <div class="row"><strong>#${i}</strong> Vídeo ${g.video} · ${sec(g.start)} → ${sec(g.end)}
             <span style="flex:1"></span>
@@ -158,6 +159,7 @@ const screens: (() => string)[] = [
           <div class="muted">${esc(g.why)}</div>
           ${st.lines.map((l, li) => (l.segment === i ? `<input style="width:100%;margin-top:6px" data-line="${li}" value="${esc(l.text)}" aria-label="Narração ${li}">` : '')).join('')}
         </div>`).join('')}
+      ${st.introAt === st.segments.length ? '<div class="card muted">▶ Intro</div>' : ''}
       </div><video id="preview" controls></video></div>` : ''}`;
   },
 
@@ -307,6 +309,7 @@ function moveSegment(i: number, dir: -1 | 0) {
   const st = p.story!;
   const order = st.segments.map((_, k) => k);
   if (dir === 0) order.splice(i, 1);
+  if (dir === 0 && st.introAt !== undefined && i < st.introAt) st.introAt--; // the intro stays after the same footage
   else if (i > 0) [order[i - 1], order[i]] = [order[i], order[i - 1]];
   st.segments = order.map((k) => st.segments[k]);
   const keep = st.lines.map((l) => order.indexOf(l.segment));
@@ -331,22 +334,23 @@ function showSettings(s: Settings) {
     <p class="row"><label>Limite mensal ($) <input id="cap" type="number" min="0" step="1" value="${s.capUsd}"></label></p>
     <p class="row"><label>Chave da API ${s.hasKey ? '(já configurada)' : ''} <input id="key" type="password" placeholder="sk-ant-..." size="40" autocomplete="off"></label></p>
     <button class="btn" id="saveSettings">Guardar</button>
-    <p class="row">Intro (entra antes de cada short): <strong>${s.intro ? esc(s.intro.split(/[\\/]/).pop()!) : 'nenhuma'}</strong>
-      <button class="btn" id="pickIntro">Escolher vídeo</button>
-      ${s.intro ? '<button class="btn" id="noIntro">Remover</button>' : ''}
-      <input type="file" id="introFile" accept="video/*" hidden></p>
+    ${(['intro', 'outro'] as const).map((k) => `
+    <p class="row">${k === 'intro' ? 'Intro (o Claude escolhe onde entra, em regra depois do gancho)' : 'Vídeo final (fecha cada short)'}: <strong>${s[k] ? esc(s[k].split(/[\\/]/).pop()!) : 'nenhum'}</strong>
+      <button class="btn" data-pick="${k}">Escolher vídeo</button>
+      ${s[k] ? `<button class="btn" data-clear="${k}">Remover</button>` : ''}
+      <input type="file" id="file-${k}" accept="video/*" hidden></p>`).join('')}
     <p class="muted">Define também um limite de gastos no workspace da chave na Claude Console: é esse que a Anthropic impõe.</p>`;
   $('#saveSettings').onclick = async () => {
     const r = await act('setSettings', Number($<HTMLInputElement>('#cap').value), $<HTMLInputElement>('#key').value || undefined);
     if (r) setStatus('Definições guardadas.');
   };
-  const intro = (file?: string) => act('setIntro', file); // act re-renders, which reloads the settings
-  $('#pickIntro').onclick = () => $<HTMLInputElement>('#introFile').click();
-  $<HTMLInputElement>('#introFile').onchange = (e) => {
-    const f = (e.target as HTMLInputElement).files?.[0];
-    if (f) intro(api.pathOf(f));
-  };
-  $('#noIntro')?.addEventListener('click', () => intro());
+  // act re-renders, which reloads the settings
+  box.querySelectorAll<HTMLButtonElement>('[data-pick]').forEach((b) => {
+    const input = $<HTMLInputElement>(`#file-${b.dataset.pick}`);
+    b.onclick = () => input.click();
+    input.onchange = () => input.files?.[0] && act('setClip', b.dataset.pick, api.pathOf(input.files[0]));
+  });
+  box.querySelectorAll<HTMLButtonElement>('[data-clear]').forEach((b) => (b.onclick = () => act('setClip', b.dataset.clear)));
 }
 
 document.querySelectorAll<HTMLButtonElement>('nav [data-tab]').forEach((b) => (b.onclick = () => ((tab = Number(b.dataset.tab)), render())));

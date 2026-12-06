@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, desktopCapturer, ipcMain, session, shell, systemPreferences } from 'electron';
 import { MAX_SEC, type Project, type ProjectInfo, type Status, type Video } from '../types';
-import { getSettings, makeStory, pickTakes, setIntro, setSettings } from './ai';
+import { getSettings, makeStory, pickTakes, setClip, setSettings } from './ai';
 import { exportShort, measure, probe, toMp4, toWav, transcribe } from './media';
 
 let win: BrowserWindow;
@@ -169,16 +169,17 @@ const handlers: Record<string, (...a: any[]) => unknown> = {
   },
 
   export: async () => {
-    const out = await exportShort(project, status, getSettings().intro);
+    const out = await exportShort(project, status, getSettings());
     shell.showItemInFolder(out);
     return out;
   },
 
   getSettings,
   setSettings: (cap: number, key?: string) => (setSettings(cap, key), getSettings()),
-  setIntro: async (file?: string) => {
+  setClip: async (kind: 'intro' | 'outro', file?: string) => {
+    if (kind !== 'intro' && kind !== 'outro') throw new Error('Tipo de vídeo inválido');
     if (file) await probe(file); // throws a clear message if it is not a video
-    setIntro(file);
+    setClip(kind, file);
     return getSettings();
   },
 };
